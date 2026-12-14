@@ -1,0 +1,18 @@
+listen: "127.0.0.1:18080"
+upstream_url: "http://127.0.0.1:19000"
+fail_closed: true
+rate_limit_per_minute: 0
+max_body_bytes: 1048576
+node_id: "bench-node"
+hitl_ttl_seconds: 30
+rules:
+  - name: payments.validate-amount
+    action: block
+    tool: "payments.transfer"
+    schema:
+      type: object
+      required: [to, amount]
+      properties:
+        to: { type: string, minLength: 1 }
+        amount: { type: number, minimum: 0, maximum: 10000 }
+      additionalProperties: false

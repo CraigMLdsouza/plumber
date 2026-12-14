@@ -1,0 +1,15 @@
+# Rust build output — never commit compiled artifacts
+plumber-rust/target/
+target/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Local runtime files
+plumber-rust/audit.jsonl
+audit.jsonl
+*.log
+config.yaml

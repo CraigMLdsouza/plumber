@@ -1,0 +1,378 @@
+//! Dual-mode proxy interception + policy evaluation (PRD FR-1 / FR-2),
+//! fault isolation via strict body-size limits, upstream timeouts and
+//! panic containment, and the metadata-only audit trail.
+//!
+//! Request flow:
+//!   1. extract tenant (`X-Tenant-ID` header, else `?tenant=`)
+//!   2. global per-tenant rate cap (sliding minute window)
+//!   3. detect MCP `tools/call`; load the live rule snapshot
+//!   4. per matching rule: stateful counter + JSON-schema validation
+//!      * block rule violation     → 403 (fail-closed) or flag + forward
+//!      * require-approval (HITL)  → suspend until decision or TTL expiry
+//!   5. forward to upstream (method, path, headers, body preserved)
+//!   6. audit metadata event; return upstream status/body untouched
+//!
+//! Policy-violating payload contents are never written to logs or audit.
+
+use crate::audit::{AuditEvent, AuditLog};
+use crate::config::{Config, Rule, RuleAction};
+use crate::hitl::{ApprovalRegistry, Decision};
+use crate::mcp;
+use crate::state::StateStore;
+use axum::{
+    body::Body,
+    extract::{Request, State},
+    http::{HeaderMap, StatusCode},
+    response::Response,
+};
+use sha2::{Digest, Sha256};
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::sync::RwLock as TokioRwLock;
+
+/// Non-sensitive credential signals for FR-7 telemetry: counts only,
+/// never the keys themselves (SHA-256 fingerprints, kept in memory only).
+#[derive(Default)]
+pub struct CredentialStats {
+    seen: Mutex<HashSet<String>>,
+    failures: Mutex<usize>,
+}
+
+impl CredentialStats {
+    pub fn observe(&self, headers: &HeaderMap) {
+        if let Some(v) = headers.get("authorization") {
+            let mut h = Sha256::new();
+            h.update(v.as_bytes());
+            if let Ok(mut s) = self.seen.lock() {
+                s.insert(hex::encode(h.finalize()));
+            }
+        }
+    }
+    pub fn note_failure(&self) {
+        if let Ok(mut f) = self.failures.lock() {
+            *f += 1;
+        }
+    }
+    pub fn distinct(&self) -> usize {
+        self.seen.lock().map(|s| s.len()).unwrap_or(0)
+    }
+    pub fn failures(&self) -> usize {
+        *self.failures.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
+pub struct AppState {
+    pub cfg: Config,
+    pub rules: Arc<TokioRwLock<Vec<Rule>>>,
+    pub store: StateStore,
+    pub audit: AuditLog,
+    pub approvals: Arc<ApprovalRegistry>,
+    pub credentials: Arc<CredentialStats>,
+    pub http: reqwest::Client,
+    // Global rate-cap counters reuse the state store with a synthetic rule id.
+}
+
+const RATE_RULE: &str = "__global_rate__";
+
+fn extract_tenant(headers: &HeaderMap, uri: &axum::http::Uri) -> String {
+    if let Some(v) = headers.get("x-tenant-id") {
+        if let Ok(s) = v.to_str() {
+            if !s.trim().is_empty() {
+                return s.to_string();
+            }
+        }
+    }
+    if let Some(q) = uri.query() {
+        for part in q.split('&') {
+            if let Some(v) = part.strip_prefix("tenant=") {
+                return url::form_urlencoded::parse(v.as_bytes())
+                    .next()
+                    .map(|(_, val)| val.into_owned())
+                    .unwrap_or_else(|| "default".into());
+            }
+        }
+    }
+    "default".into()
+}
+
+fn audit_event(
+    state: &AppState,
+    tenant: &str,
+    request_id: &str,
+    path: &str,
+    method: &str,
+    tool: &Option<String>,
+    outcome: &str,
+    rules: Vec<String>,
+    reasons: Vec<String>,
+    started: Instant,
+) {
+    state.audit.record(AuditEvent {
+        ts: chrono::Utc::now().to_rfc3339(),
+        node_id: state.cfg.resolved_node_id(),
+        tenant: tenant.to_string(),
+        request_id: request_id.to_string(),
+        path: path.to_string(),
+        method: method.to_string(),
+        tool: tool.clone(),
+        outcome: outcome.to_string(),
+        rules,
+        reasons,
+        latency_ms: started.elapsed().as_secs_f64() * 1000.0,
+    });
+}
+
+pub async fn handle_proxy(State(state): State<Arc<AppState>>, req: Request) -> Response<Body> {
+    let started = Instant::now();
+    let request_id = uuid::Uuid::new_v4().to_string();
+    let method = req.method().clone();
+    let uri = req.uri().clone();
+    let path = uri.path().to_string();
+    let headers = req.headers().clone();
+    let tenant = extract_tenant(&headers, &uri);
+    state.credentials.observe(&headers);
+
+    // Fault isolation: cap body size before buffering (PRD §4.1).
+    let body_bytes = match axum::body::to_bytes(req.into_body(), state.cfg.max_body_bytes).await {
+        Ok(b) => b,
+        Err(_) => {
+            audit_event(&state, &tenant, &request_id, &path, method.as_str(), &None,
+                "block", vec!["__body_limit__".into()],
+                vec![format!("request body exceeds {} bytes", state.cfg.max_body_bytes)], started);
+            return json_response(StatusCode::PAYLOAD_TOO_LARGE, &format!(
+                r#"{{"error":"payload_too_large","limit_bytes":{}}}"#, state.cfg.max_body_bytes));
+        }
+    };
+
+    // Global per-tenant rate cap (0 = unlimited), sliding 60s window.
+    if state.cfg.rate_limit_per_minute > 0
+        && !state.store.check_and_record(&tenant, RATE_RULE, state.cfg.rate_limit_per_minute, Duration::from_secs(60))
+    {
+        audit_event(&state, &tenant, &request_id, &path, method.as_str(), &None,
+            "block", vec![RATE_RULE.into()], vec!["per-tenant rate limit exceeded".into()], started);
+        return json_response(StatusCode::TOO_MANY_REQUESTS, r#"{"error":"rate_limited"}"#);
+    }
+
+    let tool_call = mcp::parse_tool_call(&body_bytes);
+    let tool_name: Option<String> = tool_call.as_ref().map(|(n, _)| n.clone());
+    let halted = evaluate_rules(&state, &tenant, &path, tool_call.as_ref(), &body_bytes, &request_id, started).await;
+    if let Some(resp) = halted {
+        return resp;
+    }
+
+    forward(&state, &tenant, &request_id, method, uri, headers, body_bytes, tool_name, started).await
+}
+
+/// Returns Some(response) when the request must NOT be forwarded.
+/// Note: a block rule with no constraints is a deny-by-default guard — every
+/// match is blocked (fail-open flags it instead of forwarding silently).
+async fn evaluate_rules(
+    state: &AppState,
+    tenant: &str,
+    path: &str,
+    tool_call: Option<&(String, serde_json::Value)>,
+    raw_body: &[u8],
+    request_id: &str,
+    started: Instant,
+) -> Option<Response<Body>> {
+    let rules = state.rules.read().await.clone(); // snapshot; hot reload swaps future ones
+    let mut flagged_rules: Vec<String> = Vec::new();
+    let mut flagged_reasons: Vec<String> = Vec::new();
+
+    for rule in rules.iter().filter(|r| r.matches(path, tool_call.map(|(n, _)| n.as_str()))) {
+        // Human-in-the-loop: suspend matching invocations (FR-6).
+        if rule.action == RuleAction::RequireApproval {
+            let tool = tool_call.map(|(n, _)| n.clone()).unwrap_or_default();
+            let (pending, rx) = state.approvals.register(tenant, &tool, &rule.name);
+            if let Some(hook) = &state.cfg.hitl_webhook_url {
+                let payload = serde_json::json!({
+                    "event": "approval.requested",
+                    "approval_id": pending.id, "tenant": tenant,
+                    "tool": pending.tool, "rule": pending.rule,
+                    "expires_at": pending.expires_at,
+                });
+                let client = state.http.clone();
+                let hook = hook.clone();
+                tokio::spawn(async move {
+                    let _ = client.post(&hook).json(&payload).send().await;
+                });
+            }
+            audit_event(state, tenant, request_id, path, "POST", &tool_call.map(|(n, _)| n.clone()),
+                "require-approval", vec![rule.name.clone()], vec![format!("pending {}", pending.id)], started);
+            let decision = match tokio::time::timeout(state.approvals.ttl(), rx).await {
+                Ok(Ok(Decision::Approved)) => Some(true),
+                Ok(Ok(Decision::Denied)) => Some(false),
+                _ => None, // timeout or dropped sender → deny (fail-closed)
+            };
+            match decision {
+                Some(true) => {
+                    audit_event(state, tenant, request_id, path, "POST", &tool_call.map(|(n, _)| n.clone()),
+                        "approved", vec![rule.name.clone()], vec![format!("approval {}", pending.id)], started);
+                    continue; // reviewer approved — fall through to forward
+                }
+                Some(false) => {
+                    audit_event(state, tenant, request_id, path, "POST", &tool_call.map(|(n, _)| n.clone()),
+                        "denied", vec![rule.name.clone()], vec![format!("approval {} denied", pending.id)], started);
+                    return Some(approval_denied_response(tool_call, "approval_denied"));
+                }
+                None => {
+                    audit_event(state, tenant, request_id, path, "POST", &tool_call.map(|(n, _)| n.clone()),
+                        "expired", vec![rule.name.clone()], vec![format!("approval {} expired", pending.id)], started);
+                    if state.cfg.fail_closed {
+                        return Some(approval_denied_response(tool_call, "approval_expired"));
+                    }
+                    // fail-open: expired approval forwards, but is flagged in audit
+                }
+            }
+            continue; // approval rules carry no schema/counter constraints
+        }
+
+        let mut violations: Vec<String> = Vec::new();
+
+        // Stateful cumulative cap (FR-2).
+        if let Some(limit) = rule.max_requests {
+            let window = Duration::from_secs(rule.window_seconds.max(1));
+            if !state.store.check_and_record(tenant, &rule.name, limit, window) {
+                violations.push(format!(
+                    "stateful cap: >{limit} matching requests per tenant per {}s",
+                    rule.window_seconds
+                ));
+            }
+        }
+
+        // Stateless JSON-schema validation (FR-2). MCP arguments for tool
+        // calls; the parsed JSON body for plain HTTP requests.
+        if let Some(schema) = &rule.schema {
+            violations.extend(validate_body(schema, tool_call, raw_body));
+        }
+
+        if rule.action == RuleAction::Block && !rule.has_constraints() {
+            violations.push("block rule with no constraints denies every match".to_string());
+        }
+        if violations.is_empty() {
+            continue;
+        }
+
+        let fail_closed = rule.effective_fail_closed(state.cfg.fail_closed);
+        if rule.action == RuleAction::Block || (rule.action == RuleAction::Allow && fail_closed) {
+            audit_event(state, tenant, request_id, path, "POST", &tool_call.map(|(n, _)| n.clone()),
+                "block", vec![rule.name.clone()], violations.clone(), started);
+            return Some(policy_denied_response(tool_call, &rule.name, &violations));
+        }
+        // Allow-rule + fail-open: flag in audit, forward the request.
+        flagged_rules.push(rule.name.clone());
+        flagged_reasons.extend(violations);
+    }
+
+    if !flagged_rules.is_empty() {
+        audit_event(state, tenant, request_id, path, "POST", &tool_call.map(|(n, _)| n.clone()),
+            "flag", flagged_rules, flagged_reasons, started);
+    }
+    None
+}
+
+fn validate_body(schema: &serde_json::Value, tool_call: Option<&(String, serde_json::Value)>, raw_body: &[u8]) -> Vec<String> {
+    let target = match tool_call {
+        Some((_, args)) => args.clone(),
+        None => match serde_json::from_slice::<serde_json::Value>(raw_body) {
+            Ok(v) => v,
+            Err(_) => return vec!["$: request body is not valid JSON".to_string()],
+        },
+    };
+    match crate::schema::validate(schema, &target) {
+        Ok(()) => Vec::new(),
+        Err(errs) => errs,
+    }
+}
+
+fn policy_denied_response(tool_call: Option<&(String, serde_json::Value)>, rule: &str, reasons: &[String]) -> Response<Body> {
+    match tool_call {
+        Some(_) => {
+            let body = serde_json::to_string(&mcp::JsonRpcResponse::error(
+                mcp::request_id(b"{}"),
+                -32000,
+                format!("plumber policy block [{rule}]: {}", reasons.join("; ")),
+            ))
+            .unwrap_or_else(|_| "{}".into());
+            json_response(StatusCode::FORBIDDEN, &body)
+        }
+        None => {
+            let body = serde_json::json!({"error": "policy_blocked", "rule": rule, "reasons": reasons});
+            json_response(StatusCode::FORBIDDEN, &body.to_string())
+        }
+    }
+}
+
+fn approval_denied_response(tool_call: Option<&(String, serde_json::Value)>, msg: &str) -> Response<Body> {
+    match tool_call {
+        Some(_) => {
+            let body = serde_json::to_string(&mcp::JsonRpcResponse::error(serde_json::Value::Null, -32000, msg)).unwrap_or_else(|_| "{}".into());
+            json_response(StatusCode::FORBIDDEN, &body)
+        }
+        None => json_response(StatusCode::FORBIDDEN, &format!(r#"{{"error":"{msg}"}}"#)),
+    }
+}
+
+async fn forward(
+    state: &AppState,
+    tenant: &str,
+    request_id: &str,
+    method: axum::http::Method,
+    uri: axum::http::Uri,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+    tool_name: Option<String>,
+    started: Instant,
+) -> Response<Body> {
+    if state.cfg.upstream_url.trim().is_empty() {
+        // No upstream configured: local validation mode (CI/CD, schema checks).
+        audit_event(state, tenant, request_id, uri.path(), method.as_str(), &tool_name,
+            "allow", vec![], vec!["no upstream configured (validation-only mode)".into()], started);
+        return json_response(StatusCode::OK, r#"{"proxied":false,"mode":"validation-only"}"#);
+    }
+    let url = format!("{}{}", state.cfg.upstream_url.trim_end_matches('/'), uri.path_and_query().map(|p| p.as_str()).unwrap_or(uri.path()));
+    let mut builder = state.http.request(method.clone(), &url);
+    for (k, v) in headers.iter() {
+        if k.as_str().eq_ignore_ascii_case("host") || k.as_str().eq_ignore_ascii_case("content-length") {
+            continue;
+        }
+        builder = builder.header(k, v);
+    }
+    builder = builder.header("x-plumber-request-id", request_id);
+    let resp = builder.body(body.to_vec()).send().await;
+    match resp {
+        Ok(up) => {
+            let status = up.status();
+            if status.as_u16() >= 400 {
+                state.credentials.note_failure();
+            }
+            let resp_headers = up.headers().clone();
+            let bytes = up.bytes().await.unwrap_or_default();
+            audit_event(state, tenant, request_id, uri.path(), method.as_str(), &tool_name,
+                "allow", vec![], vec![], started);
+            let mut response = Response::new(Body::from(bytes));
+            *response.status_mut() = status;
+            for (k, v) in resp_headers.iter() {
+                response.headers_mut().insert(k.clone(), v.clone());
+            }
+            response
+        }
+        Err(e) => {
+            audit_event(state, tenant, request_id, uri.path(), method.as_str(), &tool_name,
+                "block", vec!["__upstream__".into()], vec![format!("upstream error: {e}")], started);
+            if state.cfg.fail_closed {
+                json_response(StatusCode::BAD_GATEWAY, r#"{"error":"upstream_unavailable"}"#)
+            } else {
+                json_response(StatusCode::OK, r#"{"error":"upstream_unavailable","fail_open":true}"#)
+            }
+        }
+    }
+}
+
+pub fn json_response(status: StatusCode, body: &str) -> Response<Body> {
+    let mut r = Response::new(Body::from(body.to_string()));
+    *r.status_mut() = status;
+    r.headers_mut().insert("content-type", "application/json".parse().unwrap());
+    r
+}

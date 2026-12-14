@@ -1,0 +1,37 @@
+# Demo config: agent -> plumber-core -> mock_upstream.py
+# Run:
+#   python3 examples/mock_upstream.py 19000 /tmp/plumber-upstream-hits.jsonl &
+#   plumber-core --config examples/plumber.yaml
+#   python3 examples/agent_demo.py
+listen: "127.0.0.1:18080"
+upstream_url: "http://127.0.0.1:19000"
+fail_closed: true
+rate_limit_per_minute: 600
+max_body_bytes: 1048576
+node_id: "agent-demo-node"
+audit_path: "/tmp/plumber-audit.jsonl"
+hitl_ttl_seconds: 30
+
+rules:
+  - name: payments.validate-amount
+    action: block
+    tool: "payments.transfer"
+    schema:
+      type: object
+      required: [to, amount]
+      properties:
+        to: { type: string, minLength: 1 }
+        amount: { type: number, minimum: 0, maximum: 10000 }
+      additionalProperties: false
+
+  # Small cap so the demo can trip it quickly (5/hour per tenant).
+  - name: payments.per-tenant-cap
+    action: block
+    tool: "payments.transfer"
+    max_requests: 5
+    window_seconds: 3600
+    fail_closed: true
+
+  - name: db.require-approval
+    action: require-approval
+    tool: "db.execute_write"
