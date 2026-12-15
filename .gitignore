@@ -13,3 +13,9 @@ plumber-rust/audit.jsonl
 audit.jsonl
 *.log
 config.yaml
+failures.log
+
+# Generated run outputs
+leads_scored.csv
+leads_rejected.csv
+summary.txt

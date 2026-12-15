@@ -333,8 +333,14 @@ async fn forward(
     }
     let url = format!("{}{}", state.cfg.upstream_url.trim_end_matches('/'), uri.path_and_query().map(|p| p.as_str()).unwrap_or(uri.path()));
     let mut builder = state.http.request(method.clone(), &url);
+    // Hop-by-hop headers must not be forwarded (RFC 7230 §6.1).
+    const HOP_BY_HOP: &[&str] = &[
+        "host", "content-length", "connection", "keep-alive", "proxy-authenticate",
+        "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade",
+    ];
     for (k, v) in headers.iter() {
-        if k.as_str().eq_ignore_ascii_case("host") || k.as_str().eq_ignore_ascii_case("content-length") {
+        let name = k.as_str().to_ascii_lowercase();
+        if HOP_BY_HOP.iter().any(|h| *h == name) {
             continue;
         }
         builder = builder.header(k, v);
@@ -344,7 +350,8 @@ async fn forward(
     match resp {
         Ok(up) => {
             let status = up.status();
-            if status.as_u16() >= 400 {
+            // Only count auth/credential failures, not general 4xx/5xx.
+            if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
                 state.credentials.note_failure();
             }
             let resp_headers = up.headers().clone();
@@ -354,6 +361,10 @@ async fn forward(
             let mut response = Response::new(Body::from(bytes));
             *response.status_mut() = status;
             for (k, v) in resp_headers.iter() {
+                let name = k.as_str().to_ascii_lowercase();
+                if HOP_BY_HOP.iter().any(|h| *h == name) {
+                    continue;
+                }
                 response.headers_mut().insert(k.clone(), v.clone());
             }
             response

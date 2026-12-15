@@ -1,236 +1,101 @@
-# Plumber 👨‍🔧
+# Plumber
 
-## Summary
-Plumber is a deterministic AI execution engine and compliance middleware. LLMs are treated as untrusted, probabilistic components; the runtime is a strict contract enforcer that guarantees deterministic schema, routing, cache, serialization, and float math. This document describes the complete system as implemented.
+Plumber is a deterministic, contract-enforced execution runtime for LLM-backed data transforms.
 
-## Core Thesis
-- **LLM = untrusted component**: semantic misclassification is outside the deterministic SLA.
-- **Runtime = trusted contract enforcer**: schema, routing, state, cache, and float math are deterministic.
+An LLM is treated as an untrusted component. The runtime enforces the contract: strict input/output schemas, deterministic normalization/validation, auditable traces, and explicit failure on malformed model output.
 
-## High-Level Capabilities
-- Deterministic schema validation and strict type enforcement.
-- Canonical JSON serialization for idempotency keys.
-- Multi-tenant isolation for cache, circuit breaker, and rate limiting.
-- Circuit breaker with tenant-scoped failure tracking.
-- Idempotency cache with deterministic keys.
-- Audit log with hash chaining for integrity.
-- Explicit failure on non-JSON or malformed outputs.
-- Provider abstraction for OpenAI, Gemini, and Ollama.
-- Optional API key authentication.
-- Optional Redis-backed cache and circuit breaker.
-- Gemini key rotation with retry/backoff for rate limits.
-- License enforcement with signed tokens, tenant binding, and monthly quotas.
-- Optional billing webhook after successful execution.
-- License enforcement with signed tokens, tenant binding, and monthly quotas.
-- Optional billing webhook after successful execution.
+This repository contains two components:
 
-## Runtime Flow (Execution Pipeline)
-1. Verify tenant ID presence.
-2. Enforce per-tenant rate limiting.
-3. Enforce queue limits and backpressure (reject or wait).
-4. Load behavior YAML and compute content hash.
-5. Canonicalize input JSON.
-6. Check idempotency cache.
-7. Validate input schema (strict).
-8. Evaluate deterministic rules (bypass LLM if matched).
-9. Build prompt with strict schema instructions.
-10. Check tenant circuit breaker state.
-11. Enforce timeout budget.
-12. Call primary model with retry/backoff.
-13. Parse JSON response and fail-fast on non-JSON.
-14. Apply missing-field strategy, then strict schema validation.
-15. Apply field constraints and cross-field rules.
-16. Append audit log hash chain.
-17. Cache successful response.
-18. Return validated payload.
+- **Plumber (Python runtime)** — `app.py` + behavior contracts in `behaviors/*.yaml`. Runs a named behavior against JSON input and returns a schema-validated result (or a typed error).
+- **Plumber Core (Rust proxy)** — `plumber-rust/` (`plumber-core`). An out-of-process HTTP/MCP governance proxy that enforces schema/state/rate/approval rules before forwarding traffic to an upstream.
 
-## Determinism Guarantees
-- Canonical JSON serialization with sorted keys.
-- UTF-8 NFC normalization.
-- Float rounding uses configurable precision and half-even rounding.
-- Strict schema enforcement rejects extra fields and type mismatches.
-- JSON parsing fails if output is not a JSON object (no partial parsing).
-- Deterministic rule outputs are validated with the same schema enforcement.
+## Python runtime
 
-## Project Structure
-- `plumber/app.py`: CLI entry point.
-- `plumber/server.py`: FastAPI server for `/health`, `/ready`, `/metrics`, `/execute`.
-- `plumber/config.py`: Environment configuration.
-- `plumber/logging.py`: Structured logging with optional file sink.
-- `plumber/licensing/*`: License token validation and errors.
-- `plumber/tenancy/*`: Tenant registry, usage tracking, concurrency.
-- `plumber/licensing/*`: License token validation and errors.
-- `plumber/tenancy/*`: Tenant registry, usage tracking, concurrency.
-- `plumber/metrics.py`: In-memory metrics and Prometheus rendering.
-- `plumber/audit.py`: Hash-chained audit logging.
-- `plumber/batching.py`: CSV batch execution helper.
-- `plumber/runtime/engine.py`: Core pipeline orchestration.
-- `plumber/runtime/prompt.py`: PromptBuilder and schema injection.
-- `plumber/runtime/validation.py`: Strict schema validation, constraints, and cross-field rules.
-- `plumber/runtime/normalization.py`: Canonical JSON and normalization.
-- `plumber/runtime/retry.py`: Retry policy with backoff.
-- `plumber/runtime/circuit_breaker.py`: Tenant-isolated breaker (memory or Redis).
-- `plumber/runtime/cache.py`: Idempotency cache (memory or Redis).
-- `plumber/runtime/quota.py`: Token bucket rate limiting.
-- `plumber/runtime/redis_backend.py`: Minimal Redis client wrapper.
-- `plumber/runtime/providers/*`: Provider integrations.
-- `tools/system_test.py`: System test runner with logging.
+### Requirements
 
-## Configuration
-Environment variables are supported via `plumber/config.py`. Key values:
-- `PLUMBER_GLOBAL_TIMEOUT_MS`
-- `PLUMBER_PROVIDER_TIMEOUT_MS`
-- `PLUMBER_RETRY_BUDGET_MS`
-- `PLUMBER_MAX_CONCURRENCY`
-- `PLUMBER_QUEUE_LIMIT`
-- `PLUMBER_OVERFLOW_BEHAVIOR` (`reject` or `wait`)
-- `PLUMBER_RATE_LIMIT_PER_MIN`
-- `PLUMBER_FLOAT_PRECISION`
-- `PLUMBER_FLOAT_ROUNDING`
-- `PLUMBER_CACHE_TTL`
-- `PLUMBER_CB_FAILURES`
-- `PLUMBER_CB_WINDOW`
-- `PLUMBER_CB_COOLDOWN`
-- `PLUMBER_LOG_PATH` (optional file sink for logs)
-- `PLUMBER_REDIS_URL` (enables Redis backends when set)
-- `PLUMBER_CACHE_BACKEND` (`memory` or `redis`)
-- `PLUMBER_CB_BACKEND` (`memory` or `redis`)
-- `LICENSE_PUBLIC_KEY`
-- `PLUMBER_REQUEST_TIMEOUT_MS`
-- `PLUMBER_ENV_FILE`
-- `PLUMBER_CONFIG_YAML`
-- `BILLING_WEBHOOK_URL`
-- `LICENSE_PUBLIC_KEY`
-- `PLUMBER_REQUEST_TIMEOUT_MS`
-- `PLUMBER_ENV_FILE`
-- `PLUMBER_CONFIG_YAML`
-- `BILLING_WEBHOOK_URL`
-- `GEMINI_API_KEYS` (comma-separated rotation list)
-- `GEMINI_API_VERSION` (default `v1beta`)
-- `GEMINI_MODEL` (default `gemini-2.0-flash`)
-- `GEMINI_RETRY_ATTEMPTS` (default `2`)
-- `GEMINI_RETRY_BACKOFF_MS` (default `500`)
+- Python 3.10+
+- `pyyaml`
 
-## Provider Abstraction
-All providers implement:
+Install:
+
+```bash
+pip install pyyaml
 ```
-generate(system: str, user: str, cfg: dict) -> ProviderResponse
-```
-ProviderResponse fields:
-- `raw_text`
-- `token_usage`
-- `latency_ms`
-- `provider_metadata`
 
-## Behavior Files
-Behavior definitions live in `behaviors/*.yaml`. Each behavior declares:
+### Run
+
+```bash
+# Run the default sample behavior
+python app.py
+
+# Lint a behavior contract (no model call)
+python app.py lint summarize_ticket
+
+# Show the rendered prompt for a behavior (no model call)
+python app.py simulate summarize_ticket
+
+# Diff two behavior contracts
+python app.py diff summarize_ticket summarize_ticket.v2
+```
+
+### Behavior contracts
+
+Behaviors live in `behaviors/<name>.yaml`. A behavior defines the execution contract:
+
 - `name`
-- `model` (provider + model)
-- `input.schema`
-- `output.schema`
-- optional `deterministic_rules`
-- optional `validation` rules and constraints
-- optional `model.fallback` for one-step fallback
+- `model` — `provider` (`ollama` or `gemini`), model name, temperature
+- `input.schema` — strict required input fields
+- `output.schema` — strict typed output fields (`string`, `integer`, `float`, `boolean`, `datetime`, `enum`, `array`; fields may be `optional`)
+- `validation` — rule checks (e.g. `max_length`, `required_keywords`, `forbidden_values`)
+- `normalization` — deterministic post-processing (e.g. `lowercase`, `strip`)
+- `missing` / `defaults` — missing-field strategy (`reject` / `null` / `default`) and default values
+- `short_circuit` (optional, contract-driven) — deterministic return for tiny/empty inputs:
+  - `enabled`, `min_input_length`, `field` (optional), `output` (must satisfy the output schema)
+- `deterministic` (optional, contract-driven) — rule-based pre-classification (keyword rules) that returns a schema-valid output without calling the model when a confident match exists
 
-## Licensing
-License tokens are HMAC-signed JSON with:
-- `tenant_id`
-- `expiration_date` (ISO8601)
-- `max_executions_per_month`
-- `allowed_features`
-- `version`
+All model output is parsed as JSON, repaired minimally (whitespace/enum case/boolean-like strings), then strictly validated against the contract. Contract violations raise typed errors (`BehaviorDefinitionError`, `InputContractError`, `OutputContractError`, `ValidationRuleError`, `ModelExecutionError`).
 
-All API routes except `/health` require `Authorization: Bearer <license_key>`. The CLI requires `LICENSE_KEY` or `--license`.
+### Library usage
 
-## Tenant Quotas
-- Monthly execution quota enforced per tenant.
-- Per-tenant concurrency enforced at API entry.
-- Usage stored in Redis when configured, otherwise in-memory.
+```python
+from app import run_behavior
 
-## Licensing
-License tokens are HMAC-signed JSON with:
-- `tenant_id`
-- `expiration_date` (ISO8601)
-- `max_executions_per_month`
-- `allowed_features`
-- `version`
-
-All API routes except `/health` require `Authorization: Bearer <license_key>`. The CLI requires `LICENSE_KEY` or `--license`.
-
-## Tenant Quotas
-- Monthly execution quota enforced per tenant.
-- Per-tenant concurrency enforced at API entry.
-- Usage stored in Redis when configured, otherwise in-memory.
-
-## Test Behaviors
-These behaviors stress strict validation and schema enforcement:
-- `behaviors/summarize_ticket.yaml` (LLM output JSON)
-- `behaviors/strict_types.yaml` (strict types)
-- `behaviors/array_enum.yaml` (arrays + enum)
-- `behaviors/floats.yaml` (float enforcement)
-- `behaviors/cross_field.yaml` (cross-field validation)
-- `behaviors/missing_nullable.yaml` (missing + nullable)
-
-## System Test
-`tools/system_test.py` performs:
-- `/health`
-- `/execute` across all behaviors
-- `/metrics`
-Logs are written to `system_test.log`.
-
-### Example Test Log Highlights (2026-02-25)
-- `summarize_ticket` runs via Ollama to avoid free-tier Gemini limits.
-- Deterministic rules allow full-pass system tests without external calls.
-
-## Billing Hook
-When `BILLING_WEBHOOK_URL` is set, a POST is sent after successful execution:
-```
-{
-  "tenant_id": "...",
-  "execution_id": "...",
-  "behavior_name": "...",
-  "cost_estimate": 0.0,
-  "latency_ms": 1234,
-  "timestamp": 1700000000
-}
-```
-Webhook failures do not affect execution responses.
-
-## Billing Hook
-When `BILLING_WEBHOOK_URL` is set, a POST is sent after successful execution:
-```
-{
-  "tenant_id": "...",
-  "execution_id": "...",
-  "behavior_name": "...",
-  "cost_estimate": 0.0,
-  "latency_ms": 1234,
-  "timestamp": 1700000000
-}
-```
-Webhook failures do not affect execution responses.
-
-## Operational Notes
-- Strict JSON parsing intentionally fails when models echo the schema or include non-JSON text.
-- If high compliance is required, use a more reliable model or deterministic rules.
-- For production, enable Redis to share cache and breaker state across processes.
-- Gemini key rotation is supported via `GEMINI_API_KEYS` (comma-separated) with retry/backoff.
-
-## Known Limitations
-- Some local models may not reliably emit strict JSON without retries or higher-fidelity prompting.
-- This runtime enforces deterministic outputs but does not correct model behavior.
-
-## How To Run
-```
-python -m plumber.app serve --host 127.0.0.1 --port 8080
-python tools/system_test.py
+result, trace = run_behavior("summarize_ticket", {"ticket_text": "User cannot log in."})
 ```
 
-## Deployment (Minimal)
-- `Dockerfile` for container build.
-- `docker-compose.yml` for app + Redis.
+## Plumber Core (Rust proxy)
 
-## Security and Compliance
-- Audit records are hash-chained for tamper-evidence.
-- Deterministic redaction support is available in `plumber/logging.py`.
-- Tenant isolation for cache, circuit breaker, and rate limiting.
+`plumber-core` is a local, zero-registration governance proxy. It validates/limits MCP tool calls (and can proxy plain HTTP) before forwarding to an upstream.
+
+### Build
+
+```bash
+cd plumber-rust
+cargo build --release
+# binary: target/release/plumber-core
+```
+
+### Run
+
+```bash
+cd plumber-rust
+./target/release/plumber-core --config configs/default.yaml --upstream http://127.0.0.1:9000
+```
+
+Key config (`plumber-rust/configs/default.yaml`): `listen`, `upstream_url`, `fail_closed`, per-tenant `rate_limit_per_minute`, `max_body_bytes`, rules (schema validation, stateful caps, `require-approval`), and optional cloud sync / HITL settings. See `plumber-rust/src/config.rs` for the full schema.
+
+## Tests
+
+```bash
+# Python runtime tests
+python test.py
+
+# Rust tests
+cd plumber-rust && cargo test
+```
+
+## Notes
+
+- `benchmarks/bench.py` and `examples/` contain runnable local demos for the Rust proxy.
+- `plumber_leads.py` is a small batch example that scores `leads.csv` through the `triage_lead` behavior.
+- No secrets are required for lint/simulate/tests. Model-backed runs require the configured provider (e.g. a local Ollama model, or `GEMINI_API_KEY` for Gemini).

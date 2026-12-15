@@ -83,4 +83,27 @@ impl AuditLog {
             Err(_) => Vec::new(),
         }
     }
+
+    /// Re-queue events that failed to deliver so they are not lost on
+    /// transient cloud outages. Bounded to avoid unbounded growth.
+    pub fn requeue(&self, mut events: Vec<AuditEvent>) {
+        if events.is_empty() {
+            return;
+        }
+        if let Ok(mut buf) = self.buffer.lock() {
+            // Prepend the undelivered batch, but cap total buffered size.
+            let remaining = 10_000usize.saturating_sub(buf.len());
+            if remaining == 0 {
+                return;
+            }
+            if events.len() > remaining {
+                // Keep the newest undelivered events.
+                let drop = events.len() - remaining;
+                events.drain(..drop);
+            }
+            let mut merged = events;
+            merged.append(&mut *buf);
+            *buf = merged;
+        }
+    }
 }

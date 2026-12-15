@@ -17,13 +17,19 @@ import json
 import time
 import hashlib
 import textwrap
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 import yaml
 from threading import Lock
 # from google import genai
 # from google.genai import types
+
+# Process-wide Ollama client cache (initialized once to avoid races).
+_OLLAMA_CACHE: dict = {}
+_OLLAMA_CACHE_LOCK = Lock()
+# Serializes failure-log appends from concurrent workers.
+_FAILURE_LOG_LOCK = Lock()
 
 # ── Error Types ───────────────────────────────────────────────────────────────
 
@@ -129,7 +135,15 @@ def load_behavior(name: str) -> dict:
             f"  Create it at: behaviors/{name}.yaml"
         )
     raw_bytes = path.read_bytes()
-    behavior  = yaml.safe_load(raw_bytes)
+    try:
+        behavior = yaml.safe_load(raw_bytes)
+    except yaml.YAMLError as e:
+        raise BehaviorDefinitionError(f"Behavior YAML is invalid: {path}: {e}")
+
+    if not isinstance(behavior, dict):
+        raise BehaviorDefinitionError(
+            f"Behavior YAML must be a mapping at the top level, got {type(behavior).__name__}: {path}"
+        )
 
     # Attach fingerprint — SHA256 of the raw YAML bytes (Change 5)
     behavior["__hash__"] = hashlib.sha256(raw_bytes).hexdigest()
@@ -139,30 +153,56 @@ def load_behavior(name: str) -> dict:
     if missing:
         raise BehaviorDefinitionError(f"Behavior YAML missing required sections: {missing}")
 
+    for section in ("input", "output"):
+        sec = behavior.get(section)
+        if not isinstance(sec, dict) or not isinstance(sec.get("schema"), dict):
+            raise BehaviorDefinitionError(
+                f"Behavior section '{section}' must be a mapping containing a 'schema' mapping"
+            )
+    if not isinstance(behavior.get("model"), dict):
+        raise BehaviorDefinitionError("Behavior section 'model' must be a mapping")
+
     log("Behavior loaded", f"{name}.yaml  [{behavior['model'].get('name', '?')}]", GREEN)
     return behavior
 
 # ── Input Validation ──────────────────────────────────────────────────────────
 
 def validate_input(input_data: dict, schema: dict) -> None:
-    required = set(schema.keys())
+    if not isinstance(input_data, dict):
+        raise InputContractError(f"Input must be a dict, got {type(input_data).__name__}")
+
+    required = {k for k, spec in schema.items() if not _is_optional(spec)}
     provided = set(input_data.keys())
 
     missing = required - provided
     if missing:
         raise InputContractError(f"Input missing required fields: {sorted(missing)}")
 
-    extra = provided - required
+    extra = provided - set(schema.keys())
     if extra:
         raise InputContractError(f"Input contains unexpected fields (rejected): {sorted(extra)}")
 
     for field, spec in schema.items():
-        declared_type = spec if isinstance(spec, str) else spec.get("type", "string")
+        if field not in input_data:
+            continue  # optional field absent
+        declared_type = _get_field_type(spec)
         value = input_data[field]
-        if declared_type == "string" and not isinstance(value, str):
-            raise InputContractError(
-                f"Input field '{field}' must be a string, got {type(value).__name__}"
-            )
+        try:
+            if declared_type == "enum":
+                if not isinstance(spec, dict) or not isinstance(spec.get("values"), list):
+                    raise BehaviorDefinitionError(f"Input field '{field}' enum spec must define a 'values' list")
+                if value not in spec["values"]:
+                    raise OutputContractError(f"Field '{field}' must be one of: {spec['values']}; got {value!r}")
+            elif declared_type == "array":
+                if not isinstance(value, list):
+                    raise OutputContractError(f"Field '{field}' must be an array, got {type(value).__name__}")
+                items_type = spec.get("items", "string") if isinstance(spec, dict) else "string"
+                for i, elem in enumerate(value):
+                    _validate_scalar_value(f"{field}[{i}]", elem, items_type)
+            else:
+                _validate_scalar_value(field, value, declared_type)
+        except OutputContractError as e:
+            raise InputContractError(str(e))
 
     log("Input validated", f"{len(provided)} field(s): {', '.join(sorted(provided))}")
     for k, v in input_data.items():
@@ -482,6 +522,9 @@ def extract_first_json_object(text: str) -> str:
 # ── Output Validation ─────────────────────────────────────────────────────────
 
 def validate_output(data: dict, output_schema: dict) -> None:
+    if not isinstance(data, dict):
+        raise OutputContractError(f"Output must be a dict, got {type(data).__name__}")
+
     required_fields  = {k for k, v in output_schema.items() if not _is_optional(v)}
     optional_fields  = {k for k, v in output_schema.items() if _is_optional(v)}
     all_schema_fields = set(output_schema.keys())
@@ -506,7 +549,11 @@ def validate_output(data: dict, output_schema: dict) -> None:
         value      = data[key]
 
         if field_type == "enum":
-            allowed = spec["values"] if isinstance(spec, dict) else []
+            if not isinstance(spec, dict) or not isinstance(spec.get("values"), list):
+                raise BehaviorDefinitionError(
+                    f"Field '{key}' enum spec must define a 'values' list"
+                )
+            allowed = spec["values"]
             if value not in allowed:
                 raise OutputContractError(
                     f"Field '{key}' has value {repr(value)} "
@@ -608,10 +655,24 @@ def apply_missing_and_defaults(
 
 # ── Normalization ─────────────────────────────────────────────────────────────
 
+VALID_NORMALIZATION_RULES = {"lowercase", "strip"}
+VALID_VALIDATION_RULES = {"max_length", "required_keywords", "pattern", "min_items", "forbidden_values"}
+
+
 def apply_normalization(data: dict, normalization: dict, output_schema: dict) -> dict:
     """Mutates and returns data after applying normalization rules."""
     if not normalization:
         return data
+
+    unknown_rules = set(normalization.keys()) - VALID_NORMALIZATION_RULES
+    if unknown_rules:
+        raise BehaviorDefinitionError(
+            f"Unknown normalization rule(s): {sorted(unknown_rules)}. Supported: {sorted(VALID_NORMALIZATION_RULES)}"
+        )
+
+    for rule, fields in normalization.items():
+        if not isinstance(fields, list):
+            raise BehaviorDefinitionError(f"Normalization rule '{rule}' must be a list of field names")
 
     known_fields = set(output_schema.keys())
 
@@ -651,6 +712,12 @@ def apply_normalization(data: dict, normalization: dict, output_schema: dict) ->
 def apply_validation_rules(data: dict, rules: dict, output_schema: dict) -> None:
     if not rules:
         return
+
+    unknown_rules = set(rules.keys()) - VALID_VALIDATION_RULES
+    if unknown_rules:
+        raise BehaviorDefinitionError(
+            f"Unknown validation rule(s): {sorted(unknown_rules)}. Supported: {sorted(VALID_VALIDATION_RULES)}"
+        )
 
     known_fields = set(output_schema.keys())
     violations = []
@@ -1060,27 +1127,41 @@ def run_behavior(name: str, input_data: dict) -> tuple[dict, dict]:
     system_prompt = build_system_prompt(output_schema)
     user_prompt = build_user_prompt(input_data)
 
-    # --- Trivial short-circuit for tiny inputs ---
-    text_field_name, text_field_value = _select_text_field(input_schema, input_data)
-    if text_field_value is not None and len(text_field_value.strip()) < 10:
-        # Deterministic fallback for tiny/empty leads
-        out = {
-            "intent": "unclear",
-            "priority": "low",
-            "segment": "unknown",
-            "qualified": False,
-        }
-        total_ms = int((time.time() - wall_start) * 1000)
-        trace = {
-            "behavior": name,
-            "behavior_hash": behavior_hash,
-            "model": model_cfg.get("name", "ollama"),
-            "latency_ms": total_ms,
-            "validated": True,
-            "decision_mode": "deterministic",
-        }
-        log("Short-circuit", "Tiny input — returned deterministic default", YELLOW)
-        return out, trace
+    # --- Contract-driven short-circuit for tiny inputs (opt-in) ---
+    # YAML:
+    #   short_circuit:
+    #     enabled: true
+    #     min_input_length: 10
+    #     field: content          # optional
+    #     output: { ... }         # must satisfy output schema
+    short_circuit = behavior.get("short_circuit") or {}
+    if bool(short_circuit.get("enabled", False)):
+        sc_min_len = int(short_circuit.get("min_input_length", 10))
+        sc_field = short_circuit.get("field")
+        if sc_field and isinstance(input_data.get(sc_field), str):
+            text_field_value = input_data[sc_field]
+        else:
+            _, text_field_value = _select_text_field(input_schema, input_data)
+        if text_field_value is not None and len(text_field_value.strip()) < sc_min_len:
+            sc_output = short_circuit.get("output")
+            if not isinstance(sc_output, dict):
+                raise BehaviorDefinitionError("short_circuit.output must be an object matching the output schema")
+            out = normalize_before_validation(dict(sc_output), output_schema)
+            validate_output(out, output_schema)
+            out = apply_missing_and_defaults(out, output_schema, missing_cfg, defaults)
+            out = apply_normalization(out, normalization, output_schema)
+            apply_validation_rules(out, rules, output_schema)
+            total_ms = int((time.time() - wall_start) * 1000)
+            trace = {
+                "behavior": name,
+                "behavior_hash": behavior_hash,
+                "model": model_cfg.get("name", "ollama"),
+                "latency_ms": total_ms,
+                "validated": True,
+                "decision_mode": "deterministic_short_circuit",
+            }
+            log("Short-circuit", f"Tiny input (<{sc_min_len} chars) — returned contract-defined default", YELLOW)
+            return out, trace
 
     # --- Deterministic pre-classification using guidance rules (optional) ---
     deterministic_output = pre_classify_by_guidance(behavior, input_schema, input_data, output_schema)

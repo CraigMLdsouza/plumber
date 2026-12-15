@@ -176,14 +176,26 @@ pub fn spawn_sync_agent(
             if !events.is_empty() {
                 let batch = TelemetryBatch {
                     node_id: node_id.clone(),
-                    events,
+                    events: events.clone(),
                 };
                 let mut req = client.post(format!("{base}/api/v1/telemetry")).json(&batch);
                 if let Some(t) = &token {
                     req = req.bearer_auth(t);
                 }
-                if let Err(e) = req.send().await {
-                    tracing::warn!(error = %e, "telemetry push failed (will retry next cycle)");
+                let mut delivered = false;
+                match req.send().await {
+                    Ok(resp) if resp.status().is_success() => {
+                        delivered = true;
+                    }
+                    Ok(resp) => {
+                        tracing::warn!(status = %resp.status(), "telemetry push failed (will retry next cycle)");
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %e, "telemetry push failed (will retry next cycle)");
+                    }
+                }
+                if !delivered {
+                    audit.requeue(events);
                 }
             }
 
