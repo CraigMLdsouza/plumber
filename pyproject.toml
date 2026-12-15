@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.backends._legacy:_Backend"
+
+[project]
+name = "vaiibu"
+version = "0.1.0"
+description = "vaiibu - deterministic AI execution engine family"
+requires-python = ">=3.8"
+license = {"text": "AGPL-3.0-only"}
+authors = [{"name": "CraigMLdsouza"}]
+
+[project.scripts]
+vaiibu-start = "vaiibu.cli:start_rust_server"
+vaiibu-pipe = "vaiibu.cli:pipe_command"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["vaiibu", "vaiibu.*"]
+
+[dependencies]
+pyyaml = "^6.0"
+google-genai = "^1.0"
+requests = "^2.31.0"
