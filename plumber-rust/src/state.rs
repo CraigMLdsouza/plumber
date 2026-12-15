@@ -80,4 +80,38 @@ mod tests {
         std::thread::sleep(Duration::from_millis(40));
         assert!(s.check_and_record("a", "r", 1, w));
     }
+
+    #[test]
+    fn concurrent_limit_exhaustion_is_exact() {
+        // 16 threads race for a limit of 5: exactly 5 may win, never more.
+        use std::sync::{Arc, Barrier};
+        let s = Arc::new(StateStore::new());
+        let barrier = Arc::new(Barrier::new(16));
+        let mut handles = Vec::new();
+        for _ in 0..16 {
+            let s = s.clone();
+            let barrier = barrier.clone();
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                s.check_and_record("t", "r", 5, Duration::from_secs(60))
+            }));
+        }
+        let allowed = handles
+            .into_iter()
+            .map(|h| h.join().unwrap())
+            .filter(|allowed| *allowed)
+            .count();
+        assert_eq!(allowed, 5, "limit must be enforced exactly under contention");
+        assert_eq!(s.count("t", "r", Duration::from_secs(60)), 5);
+    }
+
+    #[test]
+    fn unlimited_does_not_block() {
+        let s = StateStore::new();
+        let w = Duration::from_secs(60);
+        for _ in 0..100 {
+            assert!(s.check_and_record("t", "r", 0, w));
+        }
+        assert_eq!(s.count("t", "r", w), 100);
+    }
 }

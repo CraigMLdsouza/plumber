@@ -69,6 +69,19 @@ pub struct Config {
     /// How long human-in-the-loop approvals stay pending.
     #[serde(default = "default_hitl_ttl")]
     pub hitl_ttl_seconds: u64,
+    /// Bearer token required by `/admin/*` routes.
+    ///
+    /// * `Some(token)`  — admin API enabled; requests must send `X-Admin-Token`.
+    /// * `None`         — admin API disabled (403) unless explicitly opted out
+    ///                    of auth for local development with `admin_allow_unauthenticated`.
+    ///
+    /// Prefer the `PLUMBER_ADMIN_TOKEN` environment variable over the config file.
+    #[serde(default)]
+    pub admin_token: Option<String>,
+    /// Development escape hatch: expose `/admin/*` without a token.
+    /// Intended ONLY for local development; logs a loud warning at startup.
+    #[serde(default)]
+    pub admin_allow_unauthenticated: bool,
     /// Webhook notified (metadata only, never payloads) on approval requests.
     #[serde(default)]
     pub hitl_webhook_url: Option<String>,
@@ -93,6 +106,8 @@ impl Default for Config {
             cloud_client_key_pem: None,
             cloud_ca_pem: None,
             hitl_ttl_seconds: default_hitl_ttl(),
+            admin_token: None,
+            admin_allow_unauthenticated: false,
             hitl_webhook_url: None,
             rules: Vec::new(),
         }
@@ -226,7 +241,27 @@ impl Config {
         if self.listen.parse::<std::net::SocketAddr>().is_err() {
             return Err(format!("listen '{}' is not a valid host:port", self.listen).into());
         }
+        // Fail closed on a half-configured TLS setup rather than silently
+        // falling back to plaintext.
+        if self.cloud_client_cert_pem.is_some() != self.cloud_client_key_pem.is_some() {
+            return Err(
+                "cloud_client_cert_pem and cloud_client_key_pem must be set together".into(),
+            );
+        }
+        if self.max_body_bytes == 0 {
+            return Err("max_body_bytes must be > 0".into());
+        }
         Ok(())
+    }
+
+    /// Admin token, with `PLUMBER_ADMIN_TOKEN` taking precedence over the file.
+    pub fn resolved_admin_token(&self) -> Option<String> {
+        if let Ok(v) = std::env::var("PLUMBER_ADMIN_TOKEN") {
+            if !v.trim().is_empty() {
+                return Some(v);
+            }
+        }
+        self.admin_token.clone().filter(|t| !t.trim().is_empty())
     }
 
     pub fn resolved_node_id(&self) -> String {
@@ -239,5 +274,92 @@ impl Config {
             return self.node_id.clone();
         }
         "plumber-node-1".to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rule(name: &str) -> Rule {
+        Rule {
+            name: name.into(),
+            enabled: true,
+            action: RuleAction::Block,
+            fail_closed: None,
+            path_prefix: None,
+            tool: None,
+            schema: None,
+            max_requests: None,
+            window_seconds: 60,
+        }
+    }
+
+    #[test]
+    fn duplicate_rule_names_rejected() {
+        let err = validate_rules(&[rule("a"), rule("a")]).unwrap_err();
+        assert!(err.contains("duplicate"));
+    }
+
+    #[test]
+    fn empty_rule_name_rejected() {
+        assert!(validate_rules(&[rule("  ")]).is_err());
+    }
+
+    #[test]
+    fn zero_max_requests_rejected() {
+        let mut r = rule("a");
+        r.max_requests = Some(0);
+        assert!(validate_rules(&[r]).is_err());
+    }
+
+    #[test]
+    fn zero_window_with_cap_rejected() {
+        let mut r = rule("a");
+        r.max_requests = Some(5);
+        r.window_seconds = 0;
+        assert!(validate_rules(&[r]).is_err());
+    }
+
+    #[test]
+    fn non_object_schema_rejected() {
+        let mut r = rule("a");
+        r.schema = Some(serde_json::json!("not-an-object"));
+        assert!(validate_rules(&[r]).is_err());
+    }
+
+    #[test]
+    fn valid_rules_pass() {
+        let mut r = rule("a");
+        r.max_requests = Some(5);
+        r.schema = Some(serde_json::json!({"type": "object"}));
+        assert!(validate_rules(&[r]).is_ok());
+    }
+
+    #[test]
+    fn config_rejects_unpaired_tls_material() {
+        let cfg = Config {
+            cloud_client_cert_pem: Some("cert.pem".into()),
+            cloud_client_key_pem: None,
+            ..Config::default()
+        };
+        assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn config_rejects_invalid_listen() {
+        let cfg = Config { listen: "not-a-socket".into(), ..Config::default() };
+        assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn config_rejects_zero_body_limit() {
+        let cfg = Config { max_body_bytes: 0, ..Config::default() };
+        assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn default_config_is_valid() {
+        assert!(Config::default().validate().is_ok());
     }
 }

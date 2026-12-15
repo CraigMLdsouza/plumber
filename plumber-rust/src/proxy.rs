@@ -184,7 +184,8 @@ async fn evaluate_rules(
         // Human-in-the-loop: suspend matching invocations (FR-6).
         if rule.action == RuleAction::RequireApproval {
             let tool = tool_call.map(|(n, _)| n.clone()).unwrap_or_default();
-            let (pending, rx) = state.approvals.register(tenant, &tool, &rule.name);
+            let pending_args = tool_call.as_ref().map(|(_, args)| args);
+            let (pending, rx) = state.approvals.register(tenant, &tool, &rule.name, pending_args);
             if let Some(hook) = &state.cfg.hitl_webhook_url {
                 let payload = serde_json::json!({
                     "event": "approval.requested",
@@ -214,13 +215,13 @@ async fn evaluate_rules(
                 Some(false) => {
                     audit_event(state, tenant, request_id, path, "POST", &tool_call.map(|(n, _)| n.clone()),
                         "denied", vec![rule.name.clone()], vec![format!("approval {} denied", pending.id)], started);
-                    return Some(approval_denied_response(tool_call, "approval_denied"));
+                    return Some(approval_denied_response(tool_call, mcp::request_id(raw_body), "approval_denied"));
                 }
                 None => {
                     audit_event(state, tenant, request_id, path, "POST", &tool_call.map(|(n, _)| n.clone()),
                         "expired", vec![rule.name.clone()], vec![format!("approval {} expired", pending.id)], started);
                     if state.cfg.fail_closed {
-                        return Some(approval_denied_response(tool_call, "approval_expired"));
+                        return Some(approval_denied_response(tool_call, mcp::request_id(raw_body), "approval_expired"));
                     }
                     // fail-open: expired approval forwards, but is flagged in audit
                 }
@@ -258,7 +259,9 @@ async fn evaluate_rules(
         if rule.action == RuleAction::Block || (rule.action == RuleAction::Allow && fail_closed) {
             audit_event(state, tenant, request_id, path, "POST", &tool_call.map(|(n, _)| n.clone()),
                 "block", vec![rule.name.clone()], violations.clone(), started);
-            return Some(policy_denied_response(tool_call, &rule.name, &violations));
+            return Some(policy_denied_response(
+                tool_call, mcp::request_id(raw_body), &rule.name, &violations,
+            ));
         }
         // Allow-rule + fail-open: flag in audit, forward the request.
         flagged_rules.push(rule.name.clone());
@@ -286,11 +289,16 @@ fn validate_body(schema: &serde_json::Value, tool_call: Option<&(String, serde_j
     }
 }
 
-fn policy_denied_response(tool_call: Option<&(String, serde_json::Value)>, rule: &str, reasons: &[String]) -> Response<Body> {
+fn policy_denied_response(
+    tool_call: Option<&(String, serde_json::Value)>,
+    request_id: serde_json::Value,
+    rule: &str,
+    reasons: &[String],
+) -> Response<Body> {
     match tool_call {
         Some(_) => {
             let body = serde_json::to_string(&mcp::JsonRpcResponse::error(
-                mcp::request_id(b"{}"),
+                request_id,
                 -32000,
                 format!("plumber policy block [{rule}]: {}", reasons.join("; ")),
             ))
@@ -304,10 +312,14 @@ fn policy_denied_response(tool_call: Option<&(String, serde_json::Value)>, rule:
     }
 }
 
-fn approval_denied_response(tool_call: Option<&(String, serde_json::Value)>, msg: &str) -> Response<Body> {
+fn approval_denied_response(
+    tool_call: Option<&(String, serde_json::Value)>,
+    request_id: serde_json::Value,
+    msg: &str,
+) -> Response<Body> {
     match tool_call {
         Some(_) => {
-            let body = serde_json::to_string(&mcp::JsonRpcResponse::error(serde_json::Value::Null, -32000, msg)).unwrap_or_else(|_| "{}".into());
+            let body = serde_json::to_string(&mcp::JsonRpcResponse::error(request_id, -32000, msg)).unwrap_or_else(|_| "{}".into());
             json_response(StatusCode::FORBIDDEN, &body)
         }
         None => json_response(StatusCode::FORBIDDEN, &format!(r#"{{"error":"{msg}"}}"#)),
@@ -338,9 +350,19 @@ async fn forward(
         "host", "content-length", "connection", "keep-alive", "proxy-authenticate",
         "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade",
     ];
+    // RFC 7230 §6.1: headers *named by* the Connection header are hop-by-hop
+    // as well and must not be forwarded.
+    let mut connection_tokens: Vec<String> = Vec::new();
+    for v in headers.get_all("connection").iter() {
+        if let Ok(s) = v.to_str() {
+            connection_tokens.extend(
+                s.split(',').map(|t| t.trim().to_ascii_lowercase()).filter(|t| !t.is_empty()),
+            );
+        }
+    }
     for (k, v) in headers.iter() {
         let name = k.as_str().to_ascii_lowercase();
-        if HOP_BY_HOP.iter().any(|h| *h == name) {
+        if HOP_BY_HOP.iter().any(|h| *h == name) || connection_tokens.iter().any(|t| *t == name) {
             continue;
         }
         builder = builder.header(k, v);
@@ -354,11 +376,28 @@ async fn forward(
             if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
                 state.credentials.note_failure();
             }
+            // Cap the upstream response body size to prevent OOM (PRD §4.1 Resource Exhaustion).
+            let limit = state.cfg.max_body_bytes;
             let resp_headers = up.headers().clone();
-            let bytes = up.bytes().await.unwrap_or_default();
+            let resp_bytes = match up.bytes().await {
+                Ok(b) if b.len() <= limit => b,
+                Ok(_) => {
+                    audit_event(state, tenant, request_id, uri.path(), method.as_str(),
+                        &tool_name, "block", vec!["__body_exceeded__".into()],
+                        vec![format!("upstream response exceeds {limit} bytes")], started);
+                    return json_response(StatusCode::PAYLOAD_TOO_LARGE,
+                        &format!(r#"{{"error":"upstream_response_too_large","limit_bytes":{limit}}}"#));
+                }
+                Err(_) => {
+                    audit_event(state, tenant, request_id, uri.path(), method.as_str(),
+                        &tool_name, "block", vec!["__upstream__".into()],
+                        vec!["upstream response read failed".into()], started);
+                    return json_response(StatusCode::BAD_GATEWAY, r#"{"error":"upstream_read_failed"}"#);
+                }
+            };
             audit_event(state, tenant, request_id, uri.path(), method.as_str(), &tool_name,
                 "allow", vec![], vec![], started);
-            let mut response = Response::new(Body::from(bytes));
+            let mut response = Response::new(Body::from(resp_bytes));
             *response.status_mut() = status;
             for (k, v) in resp_headers.iter() {
                 let name = k.as_str().to_ascii_lowercase();

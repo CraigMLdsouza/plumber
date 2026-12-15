@@ -11,6 +11,9 @@ max_body_bytes: 1048576
 node_id: "agent-demo-node"
 audit_path: "/tmp/plumber-audit.jsonl"
 hitl_ttl_seconds: 30
+# Admin API auth. In real deployments use PLUMBER_ADMIN_TOKEN env var instead.
+# Without a token the /admin/* routes are disabled (403).
+admin_token: "dev-admin-token"
 
 rules:
   - name: payments.validate-amount
