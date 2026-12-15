@@ -3,16 +3,18 @@
 //! Supported: `type` (string/integer/number/boolean/object/array/null),
 //! `properties`, `required`, `items`, `enum`, `const`, `minimum`, `maximum`,
 //! `minLength`, `maxLength`, `pattern`, `minItems`, `maxItems`,
-//! `anyOf`/`oneOf`/`allOf`, `propertyNames`, and `$ref` to `#/$defs/<name>`
-//! (the conventional place for named schemas in a bundle). Anything outside
-//! this subset is ignored, never silently "valid". Errors are returned as
-//! `path: message` strings, sorted for determinism.
+//! `anyOf`/`oneOf`/`allOf`, `propertyNames`, `additionalProperties` (bool or
+//! schema), and `$ref` to `#/$defs/<name>` or `#/definitions/<name>` within the
+//! same document. Anything outside this subset is rejected as an error (fail
+//! closed) rather than silently ignored. Errors are returned as `path: message`
+//! strings, sorted for determinism.
 
 use serde_json::{Number, Value};
 
 pub fn validate(schema: &Value, instance: &Value) -> Result<(), Vec<String>> {
     let mut errors = Vec::new();
-    validate_at(schema, instance, "$", &mut errors, 0);
+    let mut ref_stack: Vec<String> = Vec::new();
+    validate_at(schema, schema, instance, "$", &mut errors, 0, &mut ref_stack);
     errors.sort();
     errors.dedup();
     if errors.is_empty() {
@@ -48,7 +50,7 @@ fn type_matches(expected: &str, v: &Value) -> bool {
         "object" => v.is_object(),
         "number" => v.is_number(),
         "integer" => matches!(v, Value::Number(n) if n.is_i64() || n.is_u64()),
-        _ => true, // unknown type names are ignored rather than failing closed here
+        _ => false, // unknown type names fail closed
     }
 }
 
@@ -56,31 +58,64 @@ fn as_f64(n: &Number) -> Option<f64> {
     n.as_f64()
 }
 
-fn validate_at(schema: &Value, instance: &Value, path: &str, errors: &mut Vec<String>, depth: u32) {
+fn validate_at(
+    root: &Value,
+    schema: &Value,
+    instance: &Value,
+    path: &str,
+    errors: &mut Vec<String>,
+    depth: u32,
+    ref_stack: &mut Vec<String>,
+) {
     if depth > 64 {
         errors.push(format!("{path}: schema nesting too deep"));
         return;
     }
     let Some(obj) = schema.as_object() else {
+        // A boolean schema is valid in JSON Schema (true/false). Support minimally.
+        if let Some(b) = schema.as_bool() {
+            if !b {
+                errors.push(format!("{path}: schema forbids this value"));
+            }
+            return;
+        }
+        errors.push(format!("{path}: schema must be an object"));
         return;
     };
 
     if let Some(r) = obj.get("$ref").and_then(Value::as_str) {
-        if let Some(def) = resolve_ref(schema, r) {
-            validate_at(&def, instance, path, errors, depth + 1);
+        // Only local refs are supported. External refs are rejected (fail closed).
+        if !(r.starts_with("#/")) {
+            errors.push(format!("{path}: unsupported $ref '{r}' (only local #/ refs are allowed)"));
+            return;
+        }
+        if ref_stack.iter().any(|seen| seen == r) {
+            errors.push(format!("{path}: circular $ref '{r}'"));
+            return;
+        }
+        match resolve_ref(root, r) {
+            Some(def) => {
+                ref_stack.push(r.to_string());
+                validate_at(root, &def, instance, path, errors, depth + 1, ref_stack);
+                ref_stack.pop();
+            }
+            None => {
+                errors.push(format!("{path}: unresolved $ref '{r}'"));
+            }
         }
         return;
     }
 
     if let Some(all) = obj.get("allOf").and_then(Value::as_array) {
         for sub in all {
-            validate_at(sub, instance, path, errors, depth + 1);
+            validate_at(root, sub, instance, path, errors, depth + 1, ref_stack);
         }
     }
     if let Some(any) = obj.get("anyOf").and_then(Value::as_array) {
         let ok = any.iter().any(|sub| {
             let mut e = Vec::new();
-            validate_at(sub, instance, path, &mut e, depth + 1);
+            let mut rs = ref_stack.clone();
+            validate_at(root, sub, instance, path, &mut e, depth + 1, &mut rs);
             e.is_empty()
         });
         if !ok {
@@ -92,7 +127,8 @@ fn validate_at(schema: &Value, instance: &Value, path: &str, errors: &mut Vec<St
             .iter()
             .filter(|sub| {
                 let mut e = Vec::new();
-                validate_at(sub, instance, path, &mut e, depth + 1);
+                let mut rs = ref_stack.clone();
+                validate_at(root, sub, instance, path, &mut e, depth + 1, &mut rs);
                 e.is_empty()
             })
             .count();
@@ -107,7 +143,18 @@ fn validate_at(schema: &Value, instance: &Value, path: &str, errors: &mut Vec<St
             Value::Array(a) => a.iter().filter_map(Value::as_str).collect(),
             _ => vec![],
         };
-        if !types.is_empty() && !types.iter().any(|want| type_matches(want, instance)) {
+        if types.is_empty() {
+            errors.push(format!("{path}: schema 'type' must be a string or array of strings"));
+            return;
+        }
+        // Fail closed on unknown type names.
+        for want in &types {
+            if !matches!(*want, "null" | "boolean" | "string" | "array" | "object" | "number" | "integer") {
+                errors.push(format!("{path}: unsupported schema type '{want}'"));
+                return;
+            }
+        }
+        if !types.iter().any(|want| type_matches(want, instance)) {
             errors.push(format!(
                 "{path}: expected type {}, got {}",
                 types.join(" or "),
@@ -182,7 +229,7 @@ fn validate_at(schema: &Value, instance: &Value, path: &str, errors: &mut Vec<St
         }
         if let Some(item_schema) = obj.get("items") {
             for (i, item) in items.iter().enumerate() {
-                validate_at(item_schema, item, &format!("{path}[{i}]"), errors, depth + 1);
+                validate_at(root, item_schema, item, &format!("{path}[{i}]"), errors, depth + 1, ref_stack);
             }
         }
     }
@@ -195,22 +242,44 @@ fn validate_at(schema: &Value, instance: &Value, path: &str, errors: &mut Vec<St
                 }
             }
         }
-        if let Some(props) = obj.get("properties").and_then(Value::as_object) {
+        let props = obj.get("properties").and_then(Value::as_object);
+        if let Some(props) = props {
             for (name, sub) in props {
                 if let Some(v) = map.get(name) {
-                    validate_at(sub, v, &format!("{path}.{name}"), errors, depth + 1);
+                    validate_at(root, sub, v, &format!("{path}.{name}"), errors, depth + 1, ref_stack);
                 }
             }
-            if obj.get("additionalProperties") == Some(&Value::Bool(false)) {
-                let extra: Vec<&String> = map.keys().filter(|k| !props.contains_key(*k)).collect();
-                for k in extra {
-                    errors.push(format!("{path}: additional property '{k}' is not allowed"));
+        }
+        // additionalProperties: false (default behavior when properties exist is permissive unless false)
+        // also support schema-object additionalProperties.
+        if let Some(ap) = obj.get("additionalProperties") {
+            match ap {
+                Value::Bool(false) => {
+                    let extra: Vec<&String> = map
+                        .keys()
+                        .filter(|k| props.map_or(true, |p| !p.contains_key(*k)))
+                        .collect();
+                    for k in extra {
+                        errors.push(format!("{path}: additional property '{k}' is not allowed"));
+                    }
+                }
+                Value::Bool(true) => { /* allow */ }
+                ap_schema @ Value::Object(_) => {
+                    for (k, v) in map.iter() {
+                        if props.map_or(false, |p| p.contains_key(k)) {
+                            continue;
+                        }
+                        validate_at(root, ap_schema, v, &format!("{path}.{k}"), errors, depth + 1, ref_stack);
+                    }
+                }
+                _ => {
+                    errors.push(format!("{path}: additionalProperties must be a boolean or schema object"));
                 }
             }
         }
         if let Some(pn) = obj.get("propertyNames") {
             for k in map.keys() {
-                validate_at(pn, &Value::String(k.clone()), path, errors, depth + 1);
+                validate_at(root, pn, &Value::String(k.clone()), path, errors, depth + 1, ref_stack);
             }
         }
     }
@@ -219,7 +288,9 @@ fn validate_at(schema: &Value, instance: &Value, path: &str, errors: &mut Vec<St
 fn resolve_ref(root: &Value, r: &str) -> Option<Value> {
     // Supports "#/$defs/<name>" and "#/definitions/<name>" relative to the
     // rule schema document that carries the $defs block.
-    let name = r.strip_prefix("#/$defs/").or_else(|| r.strip_prefix("#/definitions/"))?;
+    let name = r
+        .strip_prefix("#/$defs/")
+        .or_else(|| r.strip_prefix("#/definitions/"))?;
     root.get("$defs")
         .or_else(|| root.get("definitions"))?
         .get(name)
@@ -261,5 +332,53 @@ mod tests {
         assert!(validate(&schema, &json!({"kind": "delete", "tags": ["a"]})).is_err());
         assert!(validate(&schema, &json!({"kind": "read", "tags": []})).is_err());
         assert!(validate(&schema, &json!({"kind": "read", "tags": [1]})).is_err());
+    }
+
+    #[test]
+    fn additional_properties_schema_object() {
+        let schema = json!({
+            "type": "object",
+            "properties": {"name": {"type": "string"}},
+            "additionalProperties": {"type": "number"}
+        });
+        assert!(validate(&schema, &json!({"name": "a", "x": 1})).is_ok());
+        assert!(validate(&schema, &json!({"name": "a", "x": "nope"})).is_err());
+    }
+
+    #[test]
+    fn unresolved_ref_fails_closed() {
+        let schema = json!({
+            "type": "object",
+            "properties": {"a": {"$ref": "#/$defs/Missing"}}
+        });
+        let err = validate(&schema, &json!({"a": 1})).unwrap_err();
+        assert!(err.iter().any(|e| e.contains("unresolved $ref")));
+    }
+
+    #[test]
+    fn circular_ref_fails_closed() {
+        let schema = json!({
+            "$defs": {
+                "A": {"$ref": "#/$defs/B"},
+                "B": {"$ref": "#/$defs/A"}
+            },
+            "$ref": "#/$defs/A"
+        });
+        let err = validate(&schema, &json!(1)).unwrap_err();
+        assert!(err.iter().any(|e| e.contains("circular $ref")));
+    }
+
+    #[test]
+    fn external_ref_rejected() {
+        let schema = json!({"$ref": "https://example.com/schema.json"});
+        let err = validate(&schema, &json!({})).unwrap_err();
+        assert!(err.iter().any(|e| e.contains("unsupported $ref")));
+    }
+
+    #[test]
+    fn unknown_type_fails_closed() {
+        let schema = json!({"type": "bogus"});
+        let err = validate(&schema, &json!("x")).unwrap_err();
+        assert!(err.iter().any(|e| e.contains("unsupported schema type")));
     }
 }

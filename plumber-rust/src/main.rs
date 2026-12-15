@@ -77,6 +77,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let credentials = Arc::new(proxy::CredentialStats::default());
     let rules = Arc::new(TokioRwLock::new(cfg.rules.clone()));
 
+    // Always sweep expired HITL approvals, even in local-only mode (no cloud sync).
+    {
+        let approvals = approvals.clone();
+        let sweep_every = std::time::Duration::from_secs(cfg.hitl_ttl_seconds.max(1));
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(sweep_every).await;
+                approvals.sweep_expired();
+            }
+        });
+    }
+
     cloud::spawn_sync_agent(
         cfg.clone(),
         rules.clone(),
