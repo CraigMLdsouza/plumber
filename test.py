@@ -25,7 +25,7 @@ from unittest.mock import patch
 # ── Make sure app.py is importable from the same directory ───────────────────
 sys.path.insert(0, str(Path(__file__).parent))
 
-from app import (
+from vaiibu.runtime import (
     # helpers
     _get_field_type,
     _is_optional,
@@ -37,6 +37,9 @@ from app import (
     parse_output,
     # validation pipeline
     validate_input,
+    apply_deterministic_rules,
+    _has_nested_quantifier,
+    _redact_secrets,
     validate_output,
     apply_missing_and_defaults,
     apply_normalization,
@@ -78,7 +81,7 @@ class PlumberTestCase(unittest.TestCase):
         self._behaviors_path.mkdir()
         # Patch Path("behaviors") to point to our temp dir inside load_behavior
         self._patcher = patch(
-            "app.Path",
+            "vaiibu.runtime.Path",
             side_effect=lambda *args: (
                 self._behaviors_path if args == ("behaviors",)
                 else Path(*args)
@@ -250,6 +253,27 @@ class TestValidateScalarValue(unittest.TestCase):
     def test_unknown_type_raises(self):
         with self.assertRaises(OutputContractError):
             _validate_scalar_value("f", "x", "uuid")
+
+    # ── NaN / infinity ───────────────────────────────────────
+    def test_float_rejects_nan(self):
+        with self.assertRaises(OutputContractError):
+            _validate_scalar_value("f", float("nan"), "float")
+
+    def test_float_rejects_positive_infinity(self):
+        with self.assertRaises(OutputContractError):
+            _validate_scalar_value("f", float("inf"), "float")
+
+    def test_float_rejects_negative_infinity(self):
+        with self.assertRaises(OutputContractError):
+            _validate_scalar_value("f", float("-inf"), "float")
+
+    # ── datetime normalisation ──────────────────────────────
+    def test_datetime_accepts_z_suffix(self):
+        _validate_scalar_value("f", "2024-01-15T14:30:00Z", "datetime")
+
+    def test_datetime_rejects_non_string(self):
+        with self.assertRaises(OutputContractError):
+            _validate_scalar_value("f", None, "datetime")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -923,6 +947,52 @@ class TestLoadBehavior(PlumberTestCase):
         # __hash__ must not appear in top-level YAML keys linter sees
         user_keys = {k for k in b.keys() if not k.startswith("__")}
         self.assertNotIn("__hash__", user_keys)
+
+    def test_path_traversal_name_rejected(self):
+        for bad in ["../secrets", "a/b", "..", "", "x\\y"]:
+            with self.assertRaises(BehaviorDefinitionError):
+                load_behavior(bad)
+
+    def test_malformed_yaml_raises(self):
+        self.write_behavior("bad", "name: [unclosed")
+        with self.assertRaises(BehaviorDefinitionError):
+            load_behavior("bad")
+
+    def test_non_mapping_root_raises(self):
+        self.write_behavior("bad", "- just\n- a list\n")
+        with self.assertRaises(BehaviorDefinitionError):
+            load_behavior("bad")
+
+    def test_invalid_provider_rejected(self):
+        self.write_behavior("bad", MINIMAL_YAML.replace(
+            "  name: gemini-2.5-flash", "  provider: openai\n  name: gpt"))
+        with self.assertRaises(BehaviorDefinitionError):
+            load_behavior("bad")
+
+    def test_invalid_temperature_rejected(self):
+        self.write_behavior("bad", MINIMAL_YAML.replace("temperature: 0.0", "temperature: 9.5"))
+        with self.assertRaises(BehaviorDefinitionError):
+            load_behavior("bad")
+
+    def test_unknown_validation_rule_rejected(self):
+        self.write_behavior("bad", MINIMAL_YAML + "validation:\n  max_lenght: {result: 5}\n")
+        with self.assertRaises(BehaviorDefinitionError):
+            load_behavior("bad")
+
+    def test_unknown_normalization_rule_rejected(self):
+        self.write_behavior("bad", MINIMAL_YAML + "normalization:\n  uppercase: [result]\n")
+        with self.assertRaises(BehaviorDefinitionError):
+            load_behavior("bad")
+
+    def test_invalid_missing_strategy_rejected(self):
+        self.write_behavior("bad", MINIMAL_YAML + "missing: {strategy: explode}\n")
+        with self.assertRaises(BehaviorDefinitionError):
+            load_behavior("bad")
+
+    def test_invalid_short_circuit_min_length_rejected(self):
+        self.write_behavior("bad", MINIMAL_YAML + "short_circuit: {enabled: true, min_input_length: -1}\n")
+        with self.assertRaises(BehaviorDefinitionError):
+            load_behavior("bad")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -1622,6 +1692,112 @@ class TestExecutionPipelineOrder(unittest.TestCase):
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# 13. Deterministic rules + regex safety + redaction
+# ─────────────────────────────────────────────────────────────────────────────
+
+class TestDeterministicRules(unittest.TestCase):
+
+    OUTPUT_SCHEMA = {
+        "intent": {"type": "enum", "values": ["buying", "researching", "support"]},
+        "priority": {"type": "enum", "values": ["low", "medium", "high"]},
+    }
+
+    def _behavior(self, **over):
+        det = {
+            "enabled": True,
+            "input_field": "content",
+            "output_field": "intent",
+            "keyword_rules": {
+                "buying": ["pricing", "demo"],
+                "support": ["error"],
+            },
+            "defaults": {"priority": "low"},
+        }
+        det.update(over)
+        return {"deterministic": det}
+
+    def test_confident_match_returns_output(self):
+        out = apply_deterministic_rules(
+            self._behavior(),
+            {"content": "Can you send pricing and a demo?"},
+            {"content": "string"},
+            self.OUTPUT_SCHEMA,
+        )
+        self.assertEqual(out["intent"], "buying")
+        self.assertEqual(out["priority"], "low")
+
+    def test_tie_falls_through_to_model(self):
+        out = apply_deterministic_rules(
+            self._behavior(),
+            {"content": "pricing error"},
+            {"content": "string"},
+            self.OUTPUT_SCHEMA,
+        )
+        self.assertIsNone(out)
+
+    def test_no_match_falls_through(self):
+        out = apply_deterministic_rules(
+            self._behavior(), {"content": "hello there"}, {"content": "string"}, self.OUTPUT_SCHEMA
+        )
+        self.assertIsNone(out)
+
+    def test_disabled_returns_none(self):
+        out = apply_deterministic_rules(
+            self._behavior(enabled=False), {"content": "pricing"}, {"content": "string"}, self.OUTPUT_SCHEMA
+        )
+        self.assertIsNone(out)
+
+    def test_unknown_output_field_rejected(self):
+        with self.assertRaises(BehaviorDefinitionError):
+            apply_deterministic_rules(
+                self._behavior(output_field="nope"), {"content": "pricing"},
+                {"content": "string"}, self.OUTPUT_SCHEMA,
+            )
+
+    def test_unknown_input_field_rejected(self):
+        with self.assertRaises(BehaviorDefinitionError):
+            apply_deterministic_rules(
+                self._behavior(input_field="nope"), {"content": "pricing"},
+                {"content": "string"}, self.OUTPUT_SCHEMA,
+            )
+
+
+class TestRegexSafety(unittest.TestCase):
+
+    def test_detects_nested_quantifier(self):
+        self.assertTrue(_has_nested_quantifier(r"(a+)+"))
+        self.assertTrue(_has_nested_quantifier(r"(a|aa)*"))
+
+    def test_plain_pattern_not_flagged(self):
+        self.assertFalse(_has_nested_quantifier(r"^[A-Z]{3}-[0-9]{3}$"))
+        self.assertFalse(_has_nested_quantifier(r"\d{4}-\d{2}-\d{2}"))
+
+    def test_invalid_regex_rejected_in_validation_rules(self):
+        with self.assertRaises(BehaviorDefinitionError):
+            apply_validation_rules({"topic": "x"}, {"pattern": {"topic": "(("}}, {"topic": "string"})
+
+    def test_long_value_bounded_for_nested_quantifier(self):
+        # 10k chars against a backtracking-prone pattern must fail fast (length cap),
+        # not hang.
+        data = {"topic": "a" * 10000}
+        with self.assertRaises(ValidationRuleError):
+            apply_validation_rules(data, {"pattern": {"topic": r"(a+)+$"}}, {"topic": "string"})
+
+
+class TestRedaction(unittest.TestCase):
+
+    def test_redacts_api_key(self):
+        self.assertNotIn("sk-abcdefghijklmnopqrstuvwxyz", _redact_secrets("key sk-abcdefghijklmnopqrstuvwxyz"))
+
+    def test_redacts_bearer(self):
+        out = _redact_secrets("Authorization: Bearer abc.def.ghi")
+        self.assertNotIn("abc.def.ghi", out)
+
+    def test_keeps_plain_text(self):
+        self.assertEqual(_redact_secrets("just a normal error"), "just a normal error")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Runner
 # ─────────────────────────────────────────────────────────────────────────────
 
@@ -1641,6 +1817,9 @@ if __name__ == "__main__":
         ("Behavior Loading",        [TestLoadBehavior]),
         ("Lint",                    [TestLintBehavior]),
         ("Pipeline Ordering",       [TestExecutionPipelineOrder]),
+        ("Deterministic Rules",     [TestDeterministicRules]),
+        ("Regex Safety",            [TestRegexSafety]),
+        ("Secret Redaction",        [TestRedaction]),
     ]
 
     verbose = "-v" in sys.argv

@@ -5,8 +5,13 @@ target/
 # Python
 __pycache__/
 *.pyc
+*.pyo
 .venv/
 venv/
+*.egg-info/
+build/
+dist/
+.pytest_cache/
 
 # Local runtime files
 plumber-rust/audit.jsonl

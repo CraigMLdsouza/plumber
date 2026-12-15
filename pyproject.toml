@@ -1,24 +1,35 @@
 [build-system]
 requires = ["setuptools>=61.0"]
-build-backend = "setuptools.backends._legacy:_Backend"
+build-backend = "setuptools.build_meta"
 
 [project]
 name = "vaiibu"
 version = "0.1.0"
 description = "vaiibu - deterministic AI execution engine family"
-requires-python = ">=3.8"
-license = {"text": "AGPL-3.0-only"}
-authors = [{"name": "CraigMLdsouza"}]
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "AGPL-3.0-only" }
+authors = [{ name = "CraigMLdsouza" }]
+keywords = ["llm", "deterministic", "contract", "validation", "plumber", "mcp"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "License :: OSI Approved :: GNU Affero General Public License v3",
+    "Operating System :: OS Independent",
+]
+dependencies = [
+    "pyyaml>=6.0",
+]
 
-[project.scripts]
-vaiibu-start = "vaiibu.cli:start_rust_server"
-vaiibu-pipe = "vaiibu.cli:pipe_command"
+[project.optional-dependencies]
+gemini = ["google-genai>=1.0"]
+ollama = ["langchain-community>=0.2"]
+dev = ["pytest>=8.0"]
 
-[tool.setuptools.packages.find]
-where = ["."]
-include = ["vaiibu", "vaiibu.*"]
+[tool.setuptools]
+packages = ["vaiibu"]
 
-[dependencies]
-pyyaml = "^6.0"
-google-genai = "^1.0"
-requests = "^2.31.0"
+[tool.setuptools.package-data]
+vaiibu = ["behaviors/*.yaml"]

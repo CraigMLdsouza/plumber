@@ -381,4 +381,69 @@ mod tests {
         let err = validate(&schema, &json!("x")).unwrap_err();
         assert!(err.iter().any(|e| e.contains("unsupported schema type")));
     }
+
+    #[test]
+    fn valid_local_ref_resolves() {
+        let schema = json!({
+            "$defs": {"Money": {"type": "object", "required": ["amount"],
+                "properties": {"amount": {"type": "number", "minimum": 0}}}},
+            "type": "object",
+            "properties": {"price": {"$ref": "#/$defs/Money"}}
+        });
+        assert!(validate(&schema, &json!({"price": {"amount": 10}})).is_ok());
+        assert!(validate(&schema, &json!({"price": {"amount": -1}})).is_err());
+        assert!(validate(&schema, &json!({"price": {}})).is_err());
+    }
+
+    #[test]
+    fn deep_nesting_is_bounded() {
+        // 200-deep nested array schema must be rejected, not overflow the stack.
+        let mut schema = json!({"type": "string"});
+        let mut instance = json!("leaf");
+        for _ in 0..200 {
+            schema = json!({"type": "array", "items": schema});
+            instance = json!([instance]);
+        }
+        let err = validate(&schema, &instance).unwrap_err();
+        assert!(err.iter().any(|e| e.contains("schema nesting too deep")));
+    }
+
+    #[test]
+    fn large_array_is_validated_efficiently() {
+        let schema = json!({"type": "array", "items": {"type": "integer"}, "maxItems": 10_000});
+        let instance = json!(vec![1; 5_000]);
+        assert!(validate(&schema, &instance).is_ok());
+        let bad = json!([1, 2, "x"]);
+        assert!(validate(&schema, &bad).is_err());
+    }
+
+    #[test]
+    fn malformed_ref_pointer_fails_closed() {
+        for bad in ["#/$defs/", "#/defs/X", "#", "#/$defs/A/B"] {
+            let schema = json!({"$ref": bad});
+            let res = validate(&schema, &json!(1));
+            assert!(res.is_err(), "malformed ref {bad:?} must fail closed");
+        }
+    }
+
+    #[test]
+    fn additional_properties_false_without_properties_rejects_everything() {
+        let schema = json!({"type": "object", "additionalProperties": false});
+        assert!(validate(&schema, &json!({})).is_ok());
+        assert!(validate(&schema, &json!({"x": 1})).is_err());
+    }
+
+    #[test]
+    fn boolean_false_schema_rejects_everything() {
+        assert!(validate(&json!(false), &json!(1)).is_err());
+        assert!(validate(&json!(true), &json!(1)).is_ok());
+    }
+
+    #[test]
+    fn integer_type_rejects_fractional_numbers() {
+        let schema = json!({"type": "integer"});
+        assert!(validate(&schema, &json!(3)).is_ok());
+        assert!(validate(&schema, &json!(3.5)).is_err());
+        assert!(validate(&schema, &json!("3")).is_err());
+    }
 }

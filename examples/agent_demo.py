@@ -20,6 +20,14 @@ import urllib.error
 
 BASE = (sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:18080").rstrip("/")
 TENANT = "agent-demo"
+ADMIN_TOKEN = "dev-admin-token"  # matches examples/plumber.yaml
+
+
+def list_approvals():
+    req = urllib.request.Request(BASE + "/admin/approvals", method="GET")
+    req.add_header("X-Admin-Token", ADMIN_TOKEN)
+    with urllib.request.urlopen(req, timeout=5) as resp:
+        return json.loads(resp.read())
 
 
 def http(method, path, body=None, headers=None):
@@ -90,15 +98,14 @@ def main():
     t.start()
     time.sleep(0.6)
     try:
-        with urllib.request.urlopen(BASE + "/admin/approvals", timeout=5) as resp:
-            pending = json.loads(resp.read())
+        pending = list_approvals()
     except Exception as e:
         pending = []
         print(f"   (approval list failed: {e})")
     results.append(check("db.execute_write suspended pending approval", len(pending) == 1 and pending[0]["tool"] == "db.execute_write", f"pending={pending}"))
     if pending:
         aid = pending[0]["id"]
-        status, body = http("POST", f"/admin/approvals/{aid}", {"decision": "approved"})
+        status, body = http("POST", f"/admin/approvals/{aid}", {"decision": "approved"}, {"X-Admin-Token": ADMIN_TOKEN})
         results.append(check("admin approves -> suspended call forwarded + executed", status == 200, f"status={status} body={body}"))
     t.join(timeout=10)
     res = outcome.get("result", (None, {}))
@@ -114,13 +121,12 @@ def main():
     t2.start()
     time.sleep(0.6)
     try:
-        with urllib.request.urlopen(BASE + "/admin/approvals", timeout=5) as resp:
-            pending = json.loads(resp.read())
+        pending = list_approvals()
     except Exception:
         pending = []
     if pending:
         aid = pending[0]["id"]
-        http("POST", f"/admin/approvals/{aid}", {"decision": "denied"})
+        http("POST", f"/admin/approvals/{aid}", {"decision": "denied"}, {"X-Admin-Token": ADMIN_TOKEN})
     t2.join(timeout=10)
     res2 = outcome2.get("result", (None, {}))
     results.append(check("denied call blocked, never executed", res2[0] == 403, f"result={res2}"))

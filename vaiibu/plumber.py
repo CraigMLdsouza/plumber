@@ -1,4 +1,6 @@
-from app import (
+from pathlib import Path
+
+from vaiibu.runtime import (
     run_behavior,
     lint_behavior,
     BehaviorDefinitionError,
@@ -10,11 +12,16 @@ from app import (
     _is_optional,
     _validate_scalar_value,
 )
-BEHAVIORS = [
-    "array_min_items","array_test","classify_incident","default_test",
-    "extract_meeting","optional_null","optional_reject","optional_unknown",
-    "pattern_test","summarize_ticket","summarize_ticket.v2","triage_lead","type_test"
-]
+
+def _discover_behaviors() -> list[str]:
+    """Behavior stems bundled with the package (sorted, never stale)."""
+    d = Path(__file__).parent / "behaviors"
+    if not d.is_dir():
+        return []
+    return sorted(p.stem for p in d.glob("*.yaml"))
+
+BEHAVIORS = _discover_behaviors()
+
 __all__ = [
     "run_behavior","lint_behavior","BehaviorDefinitionError","InputContractError",
     "OutputContractError","ValidationRuleError","ModelExecutionError",
