@@ -20,7 +20,6 @@ import textwrap
 from datetime import datetime
 from pathlib import Path
 from typing import Any
-from langchain_community.llms import Ollama
 import yaml
 from threading import Lock
 # from google import genai
@@ -281,6 +280,15 @@ def call_ollama(model_cfg: dict, system_prompt: str, user_prompt: str) -> str:
         _OLLAMA_CACHE = {}
         _OLLAMA_CACHE_LOCK = Lock()
 
+    try:
+        from langchain_community.llms import Ollama
+    except ImportError:
+        raise ModelExecutionError(
+            "Ollama provider requested but langchain-community is not installed.\n"
+            "Install it with: pip install langchain-community\n"
+            "Or switch the behavior to provider: gemini."
+        )
+
     model_name = model_cfg.get("name", "phi3:mini")
     temperature = float(model_cfg.get("temperature", 0.0))
 
@@ -404,6 +412,12 @@ def parse_output(raw: str) -> dict:
     """
     if not raw or not raw.strip():
         raise ModelExecutionError("Model returned an empty response.")
+
+    # Reject markdown/code fences — models should never return them
+    if "```" in raw:
+        raise ModelExecutionError(
+            "Model returned markdown fences, which are not allowed."
+        )
 
     text = raw.strip()
 
