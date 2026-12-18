@@ -15,7 +15,7 @@ from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
 
-from vaiibu.plumber import InputContractError, validate_contract
+from vaiibu.plumber import ContractValidator, InputContractError
 
 
 CONTRACT = "health_insurance_claims.v1"
@@ -33,6 +33,7 @@ def main() -> int:
     if args.max_errors < 0:
         parser.error("--max-errors must be zero or greater")
 
+    validator = ContractValidator(CONTRACT)  # Load and lint the YAML once per batch.
     total = 0
     accepted = 0
     rejected = []
@@ -50,7 +51,7 @@ def main() -> int:
                 # Keep contract validation quiet for batch execution. Runtime
                 # diagnostics contain field names and types, never raw values.
                 with redirect_stdout(StringIO()):
-                    _, handling = validate_contract(CONTRACT, row)
+                    _, handling = validator.validate(row)
                 accepted += 1
                 missing_counts.update(handling["missing_fields"])
                 coercion_counts.update(handling["coerced_fields"])
