@@ -2,7 +2,10 @@ name: Build and publish Plumber
 
 on:
   push:
+    branches: ["main"]
     tags: ["v*"]
+    paths:
+      - ".github/workflows/release.yml"
 
 permissions:
   contents: write
@@ -10,6 +13,7 @@ permissions:
 
 jobs:
   build-core:
+    if: startsWith(github.ref, 'refs/tags/')
     name: Build Core (${{ matrix.target }})
     strategy:
       fail-fast: false
@@ -57,7 +61,7 @@ jobs:
                   f"Release tag {tag} must match Python {python_version} "
                   f"and Rust {core_version}"
               )
-          match = re.search(r'__version__\s*=\s*"([^"]+)"', version_text)
+          match = re.search(r'__version__\\s*=\\s*"([^"]+)"', version_text)
           if not match or match.group(1) != expected:
               raise SystemExit("src/vaiibu/plumber/_version.py does not match the release tag")
           PY
@@ -69,7 +73,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p release-assets
-          tar -C "plumber-rust/target/${{ matrix.target }}/release" \
+          tar -C "plumber-rust/target/${{ matrix.target }}/release" \\
             -czf "release-assets/plumber-core-${{ matrix.target }}.tar.gz" plumber-core
       - name: Package Core binary (Windows)
         if: matrix.archive == 'zip'
@@ -84,6 +88,7 @@ jobs:
           if-no-files-found: error
 
   publish-release:
+    if: startsWith(github.ref, 'refs/tags/')
     name: Publish GitHub release and Python package
     needs: build-core
     runs-on: ubuntu-latest
@@ -117,7 +122,7 @@ jobs:
               if asset.is_file():
                   digest = sha256(asset.read_bytes()).hexdigest()
                   lines.append(f"{digest}  {asset.name}")
-          (root / "SHA256SUMS").write_text("\n".join(lines) + "\n", encoding="utf-8")
+          (root / "SHA256SUMS").write_text("\\n".join(lines) + "\\n", encoding="utf-8")
           if not lines:
               raise SystemExit("No Core release assets were downloaded.")
           PY
@@ -128,5 +133,44 @@ jobs:
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: release-assets/*
+      - name: Publish Python distribution to PyPI (Trusted Publishing)
+        uses: pypa/gh-action-pypi-publish@release/v1
+
+  publish-python-recovery:
+    if: github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[publish-python-v0.2.0]')
+    name: Publish Python package to PyPI (Trusted Publishing recovery)
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/vaiibu-plumber/
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: v0.2.0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Verify release source version
+        run: |
+          python - <<'PY'
+          import re, tomllib
+          from pathlib import Path
+          expected = "0.2.0"
+          pyproject = tomllib.loads(Path("pyproject.toml").read_text())
+          cargo = tomllib.loads(Path("plumber-rust/Cargo.toml").read_text())
+          version_text = Path("src/vaiibu/plumber/_version.py").read_text()
+          if pyproject["project"]["version"] != expected:
+              raise SystemExit("Python package version does not match v0.2.0")
+          if cargo["package"]["version"] != expected:
+              raise SystemExit("Rust Core version does not match v0.2.0")
+          match = re.search(r'__version__\\s*=\\s*"([^"]+)"', version_text)
+          if not match or match.group(1) != expected:
+              raise SystemExit("_version.py does not match v0.2.0")
+          PY
+      - name: Build and validate Python distribution
+        run: |
+          python -m pip install --upgrade pip build twine
+          python -m build
+          python -m twine check dist/*
       - name: Publish Python distribution to PyPI (Trusted Publishing)
         uses: pypa/gh-action-pypi-publish@release/v1
