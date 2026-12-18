@@ -20,7 +20,11 @@ input:
       strip: true
       lowercase: true
     quantity: {type: integer, coerce: true, minimum: 1}
+    minimum_order_quantity: {type: integer, coerce: true, minimum: 1}
     unit_price: {type: float, coerce: true, minimum: 0}
+    list_amount: {type: float, coerce: true, minimum: 0.01}
+    discount_amount: {type: float, coerce: true, minimum: 0}
+    discount_pct: {type: float, coerce: true, minimum: 0, maximum: 100}
     active: {type: boolean, coerce: true}
     optional_reference:
       type: string
@@ -32,7 +36,7 @@ input:
     compare:
       - left: quantity
         operator: gte
-        right: quantity
+        right: minimum_order_quantity
     ratio_equals:
       - field: discount_pct
         numerator: discount_amount
