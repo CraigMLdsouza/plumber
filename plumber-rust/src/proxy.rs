@@ -567,7 +567,7 @@ async fn forward(
                     );
                 }
             }
-            let upstream_body = up.bytes_stream();
+            let upstream_body = Box::pin(up.bytes_stream());
             let response_stream = stream::unfold(
                 (upstream_body, 0usize, false),
                 move |(mut source, total, terminated)| async move {
