@@ -1,0 +1,35 @@
+# Plumber Core — packaged local example configuration; adapt rules before production.
+# Run: plumber core --upstream http://127.0.0.1:9000
+listen: "127.0.0.1:8080"
+upstream_url: "http://127.0.0.1:9000"
+fail_closed: true
+rate_limit_per_minute: 600
+max_body_bytes: 1048576
+node_id: "dev-node-1"
+audit_path: "audit.jsonl"
+
+rules:
+  # Stateless schema validation for an MCP financial tool (FR-2).
+  - name: payments.validate-amount
+    action: block
+    tool: "payments.transfer"
+    schema:
+      type: object
+      required: [to, amount]
+      properties:
+        to: { type: string, minLength: 1 }
+        amount: { type: number, minimum: 0, maximum: 10000 }
+      additionalProperties: false
+
+  # Stateful cumulative cap across requests per tenant (FR-2).
+  - name: payments.per-tenant-cap
+    action: block
+    tool: "payments.transfer"
+    max_requests: 100
+    window_seconds: 3600
+    fail_closed: true
+
+  # Sensitive tool calls pause for a human reviewer (FR-6).
+  - name: db.require-approval
+    action: require-approval
+    tool: "db.execute_write"

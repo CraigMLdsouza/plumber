@@ -196,6 +196,7 @@ impl Rule {
 }
 
 /// Validate a rule set (local config and cloud-pushed bundles alike).
+#[allow(clippy::too_many_arguments)]
 pub fn validate_rules(rules: &[Rule]) -> Result<(), String> {
     let mut seen = HashSet::new();
     for rule in rules {
@@ -237,7 +238,7 @@ impl Config {
     }
 
     pub fn validate(&self) -> Result<(), Box<dyn std::error::Error>> {
-        validate_rules(&self.rules).map_err(|e| Box::<dyn std::error::Error>::from(e))?;
+        validate_rules(&self.rules).map_err(Box::<dyn std::error::Error>::from)?;
         if self.listen.parse::<std::net::SocketAddr>().is_err() {
             return Err(format!("listen '{}' is not a valid host:port", self.listen).into());
         }

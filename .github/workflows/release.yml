@@ -1,0 +1,132 @@
+name: Build and publish Plumber
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  build-core:
+    name: Build Core (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            archive: tar.gz
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            archive: tar.gz
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+            archive: tar.gz
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            archive: tar.gz
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            archive: zip
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          target: ${{ matrix.target }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Verify tag and source versions
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os, re, tomllib
+          from pathlib import Path
+          tag = os.environ["GITHUB_REF_NAME"]
+          expected = tag.removeprefix("v")
+          pyproject = tomllib.loads(Path("pyproject.toml").read_text())
+          cargo = tomllib.loads(Path("plumber-rust/Cargo.toml").read_text())
+          version_text = Path("vaiibu/_version.py").read_text()
+          python_version = pyproject["project"]["version"]
+          core_version = cargo["package"]["version"]
+          if not (expected == python_version == core_version):
+              raise SystemExit(
+                  f"Release tag {tag} must match Python {python_version} "
+                  f"and Rust {core_version}"
+              )
+          match = re.search(r'__version__\s*=\s*"([^"]+)"', version_text)
+          if not match or match.group(1) != expected:
+              raise SystemExit("vaiibu/_version.py does not match the release tag")
+          PY
+      - name: Build Core binary
+        working-directory: plumber-rust
+        run: cargo build --locked --release --target ${{ matrix.target }}
+      - name: Package Core binary (Unix)
+        if: matrix.archive == 'tar.gz'
+        shell: bash
+        run: |
+          mkdir -p release-assets
+          tar -C "plumber-rust/target/${{ matrix.target }}/release" \
+            -czf "release-assets/plumber-core-${{ matrix.target }}.tar.gz" plumber-core
+      - name: Package Core binary (Windows)
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force release-assets | Out-Null
+          Compress-Archive -Path "plumber-rust/target/${{ matrix.target }}/release/plumber-core.exe" -DestinationPath "release-assets/plumber-core-${{ matrix.target }}.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: core-${{ matrix.target }}
+          path: release-assets/*
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub release and Python package
+    needs: build-core
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/vaiibu-plumber/
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build and validate Python distribution before publishing release
+        run: |
+          python -m pip install --upgrade pip build twine
+          python -m build
+          python -m twine check dist/*
+      - name: Download platform Core assets
+        uses: actions/download-artifact@v4
+        with:
+          pattern: core-*
+          path: release-assets
+          merge-multiple: true
+      - name: Create SHA256SUMS manifest
+        run: |
+          python - <<'PY'
+          from hashlib import sha256
+          from pathlib import Path
+          root = Path("release-assets")
+          lines = []
+          for asset in sorted(root.iterdir()):
+              if asset.is_file():
+                  digest = sha256(asset.read_bytes()).hexdigest()
+                  lines.append(f"{digest}  {asset.name}")
+          (root / "SHA256SUMS").write_text("\n".join(lines) + "\n", encoding="utf-8")
+          if not lines:
+              raise SystemExit("No Core release assets were downloaded.")
+          PY
+      - name: Publish GitHub release assets
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: release-assets/*
+      - name: Publish Python distribution to PyPI (Trusted Publishing)
+        uses: pypa/gh-action-pypi-publish@release/v1

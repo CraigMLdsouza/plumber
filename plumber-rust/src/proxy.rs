@@ -123,6 +123,7 @@ fn audit_event(
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn handle_proxy(State(state): State<Arc<AppState>>, req: Request) -> Response<Body> {
     let started = Instant::now();
     let request_id = uuid::Uuid::new_v4().to_string();
@@ -167,6 +168,7 @@ pub async fn handle_proxy(State(state): State<Arc<AppState>>, req: Request) -> R
 /// Returns Some(response) when the request must NOT be forwarded.
 /// Note: a block rule with no constraints is a deny-by-default guard — every
 /// match is blocked (fail-open flags it instead of forwarding silently).
+#[allow(clippy::too_many_arguments)]
 async fn evaluate_rules(
     state: &AppState,
     tenant: &str,
