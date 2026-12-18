@@ -76,21 +76,15 @@ class PlumberTestCase(unittest.TestCase):
     """Base class — provides a temp behaviors/ directory for each test."""
 
     def setUp(self):
+        self._previous_cwd = Path.cwd()
         self._tmpdir = tempfile.TemporaryDirectory()
         self._behaviors_path = Path(self._tmpdir.name) / "behaviors"
         self._behaviors_path.mkdir()
-        # Patch Path("behaviors") to point to our temp dir inside load_behavior
-        self._patcher = patch(
-            "vaiibu.plumber.runtime.Path",
-            side_effect=lambda *args: (
-                self._behaviors_path if args == ("behaviors",)
-                else Path(*args)
-            ),
-        )
-        self._patcher.start()
+        # Runtime behavior loading reads project-local behaviors/ from cwd.
+        os.chdir(self._tmpdir.name)
 
     def tearDown(self):
-        self._patcher.stop()
+        os.chdir(self._previous_cwd)
         self._tmpdir.cleanup()
 
     def write_behavior(self, name: str, content: str) -> None:
