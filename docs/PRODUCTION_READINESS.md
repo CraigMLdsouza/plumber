@@ -18,6 +18,8 @@ The CI run for PR #19 (run 143), release preparation PR #20 (run 148), streaming
 - Response-size enforcement: a known oversized upstream response returned 413.
 - Helm lint/render, including multi-upstream routing configuration, and deployment-manifest validation.
 
+PR #22's CI run (`50391508422`) additionally verified that the active-request gauge stays at 1 while an SSE response is open and returns to 0 after the response completes. Its Python matrix, Rust formatting/Clippy/tests/release build, binary smoke tests, Helm checks and Docker integration job all passed.
+
 The streaming/integration work is merged to `main` in commit `98f6c57e576e6b5f0b4310c35d0bd92a98c222b3`; streaming lifecycle accounting and downstream-disconnect cancellation are merged in `3e15faa0973d231abe9750638afd5fd7ba4e7c07`. The published release remains v0.2.1 until the v0.2.2 tag is pushed and its release workflow successfully publishes the GitHub assets, PyPI distributions and GHCR image. Do not describe v0.2.2 as published before verifying those artifacts.
 
 ## Milestone 1 — Production data-plane packaging and deployment
