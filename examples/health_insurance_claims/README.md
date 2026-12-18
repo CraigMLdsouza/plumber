@@ -24,8 +24,9 @@ reasons, not claim payload values.
 ## What the contract validates
 
 - All 58 declared fields, including exact enum domains and boolean/numeric types.
-- Blank/null `rejection_reason` values, with conditional requirements:
-  rejected claims require a reason; approved claims must not carry one.
+- The raw CSV's literal `N/A` marker in `rejection_reason`, handled only for
+  the optional field; rejected claims require one of 12 allowed reason values,
+  while approved claims must not carry a reason.
 - `settled_amount_inr <= claim_amount_inr`.
 - Settlement ratio, claim-to-sum-insured ratio, and standard-rate deviation
   recalculated from their source amounts with a 0.01 percentage-point tolerance.
