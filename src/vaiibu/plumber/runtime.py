@@ -21,6 +21,7 @@ import textwrap
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 import yaml
 from threading import Lock
 # from google import genai
@@ -1335,6 +1336,30 @@ def build_user_prompt(input_data: dict) -> str:
 
 # ── Gemini Call ───────────────────────────────────────────────────────────────
 
+
+def _resolve_provider_base_url(model_cfg: dict) -> str | None:
+    """Resolve the per-behavior endpoint or the shared remote Plumber Core URL.
+
+    Set PLUMBER_CORE_URL in the Python application to route provider requests
+    through a remote Core service. A model-level base_url takes precedence,
+    allowing different behaviors to use provider-specific Core endpoints.
+    """
+    value = model_cfg.get("base_url") or os.environ.get("PLUMBER_CORE_URL")
+    if value is None or not str(value).strip():
+        return None
+    value = str(value).strip().rstrip("/")
+    parsed = urlsplit(value)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise BehaviorDefinitionError(
+            "Provider base_url / PLUMBER_CORE_URL must be an absolute HTTP(S) URL."
+        )
+    if parsed.query or parsed.fragment:
+        raise BehaviorDefinitionError(
+            "Provider base_url / PLUMBER_CORE_URL must not contain a query or fragment."
+        )
+    return value
+
+
 def call_model(model_cfg: dict, system_prompt: str, user_prompt: str) -> str:
     provider = model_cfg.get("provider", "gemini").lower()
 
@@ -1381,12 +1406,13 @@ def call_ollama(model_cfg: dict, system_prompt: str, user_prompt: str) -> str:
 
     model_name = model_cfg.get("name", "phi3:mini")
     temperature = float(model_cfg.get("temperature", 0.0))
+    base_url = _resolve_provider_base_url(model_cfg)
 
     log("Calling model", f"{model_name} (LangChain Ollama) [temp={temperature}]", YELLOW)
     t0 = time.time()
 
     # Enforce constrained, deterministic generation parameters
-    llm_key = (model_name, float(temperature))
+    llm_key = (model_name, float(temperature), base_url)
 
     try:
         with _OLLAMA_CACHE_LOCK:
@@ -1395,30 +1421,23 @@ def call_ollama(model_cfg: dict, system_prompt: str, user_prompt: str) -> str:
                 # LangChain's Ollama do not accept extra kwargs like keep_alive;
                 # try with the preferred conservative params and fall back to a
                 # compatible constructor if needed.
+                ollama_kwargs = {
+                    "model": model_name,
+                    "temperature": temperature,
+                    "num_predict": 256,
+                    "top_p": 1,
+                    "top_k": 1,
+                    "repeat_penalty": 1.0,
+                    "stop": ["\n\n", "</think>"],
+                    "verbose": False,
+                }
+                if base_url:
+                    ollama_kwargs["base_url"] = base_url
                 try:
-                    _OLLAMA_CACHE[llm_key] = Ollama(
-                        model=model_name,
-                        temperature=temperature,
-                        num_predict=256,
-                        top_p=1,
-                        top_k=1,
-                        repeat_penalty=1.0,
-                        stop=["\n\n", "</think>"],
-                        keep_alive="30m",
-                        verbose=False,
-                    )
+                    _OLLAMA_CACHE[llm_key] = Ollama(**ollama_kwargs, keep_alive="30m")
                 except Exception:
                     # Fallback without keep_alive for compatibility
-                    _OLLAMA_CACHE[llm_key] = Ollama(
-                        model=model_name,
-                        temperature=temperature,
-                        num_predict=256,
-                        top_p=1,
-                        top_k=1,
-                        repeat_penalty=1.0,
-                        stop=["\n\n", "</think>"],
-                        verbose=False,
-                    )
+                    _OLLAMA_CACHE[llm_key] = Ollama(**ollama_kwargs)
 
         llm = _OLLAMA_CACHE[llm_key]
 
@@ -1468,7 +1487,11 @@ def call_gemini(model_cfg: dict, system_prompt: str, user_prompt: str) -> str:
     if not api_key:
         raise ModelExecutionError("GEMINI_API_KEY is not set.")
 
-    client = genai.Client(api_key=api_key)
+    base_url = _resolve_provider_base_url(model_cfg)
+    client_options = {"api_key": api_key}
+    if base_url:
+        client_options["http_options"] = types.HttpOptions(base_url=base_url)
+    client = genai.Client(**client_options)
     model_name  = model_cfg.get("name", "gemini-2.5-flash")
     temperature = float(model_cfg.get("temperature", 0.2))
 

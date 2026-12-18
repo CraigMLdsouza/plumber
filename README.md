@@ -244,6 +244,20 @@ prepared_record, handling = validate_contract("orders.v1", row_dict)
 
 Plumber stays domain-agnostic: the health-claims file is one reusable contract example, not a schema imposed on other users or industries.
 
+## Production deployment (Docker / cloud)
+
+The recommended production topology is a separately deployed Rust Core data plane with the Python SDK configured to route supported provider requests through it. Deploy Core as a standalone container in your private network; connect it outbound to Plumber Cloud only when centralized policy distribution and metadata telemetry are required. The Python wheel and the Core container are separate artifacts.
+
+- Docker: build from the repository root with `docker build -t plumber-core .` or use the hardened Compose stack in [deploy/docker](deploy/docker/).
+- Kubernetes: install the Helm chart in [deploy/kubernetes/helm](deploy/kubernetes/helm/) on EKS, GKE, AKS, or a private cluster.
+- Cloud containers: reference deployments for AWS ECS/Fargate, Google Cloud Run, and Azure Container Apps live in [deploy/cloud](deploy/cloud/).
+- Python-to-Core routing: set `PLUMBER_CORE_URL=http://plumber-core:8080` in the Python application. Gemini and Ollama calls route through this endpoint; a behavior-level `model.base_url` overrides it.
+- Cloud-native configuration: environment variables override YAML settings. `/livez` and `/readyz` are provided for orchestrator health probes.
+
+**Important scaling boundary:** global rate limits, per-rule stateful caps, and human-approval state are currently process-local. Run one Core replica when those features are enabled. Multiple replicas are appropriate only for stateless policies with the global rate limiter disabled and no human-approval/stateful-cap rules. A shared distributed state/approval backend is a prerequisite for horizontally scaling those features.
+
+See [deploy/README.md](deploy/README.md) for the full production deployment guide, provider examples, security model, and configuration reference.
+
 ## Plumber Core (Rust proxy)
 
 The Python package manages the executable, but Core remains an independent out-of-process service. You can also build it from source:

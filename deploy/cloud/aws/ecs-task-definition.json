@@ -1,0 +1,47 @@
+{
+  "family": "plumber-core",
+  "networkMode": "awsvpc",
+  "requiresCompatibilities": ["FARGATE"],
+  "cpu": "512",
+  "memory": "1024",
+  "executionRoleArn": "arn:aws:iam::ACCOUNT_ID:role/ecsTaskExecutionRole",
+  "taskRoleArn": "arn:aws:iam::ACCOUNT_ID:role/plumberCoreTaskRole",
+  "containerDefinitions": [
+    {
+      "name": "plumber-core",
+      "image": "ghcr.io/craigmldsouza/plumber-core:VERSION",
+      "essential": true,
+      "portMappings": [
+        { "name": "http", "containerPort": 8080, "hostPort": 8080, "protocol": "tcp" }
+      ],
+      "environment": [
+        { "name": "PLUMBER_ENV", "value": "production" },
+        { "name": "PLUMBER_UPSTREAM_URL", "value": "https://generativelanguage.googleapis.com" },
+        { "name": "PLUMBER_NODE_ID", "value": "plumber-ecs" },
+        { "name": "PLUMBER_FAIL_CLOSED", "value": "true" },
+        { "name": "PLUMBER_CLOUD_URL", "value": "https://YOUR-PLUMBER-CLOUD" }
+      ],
+      "secrets": [
+        { "name": "PLUMBER_ADMIN_TOKEN", "valueFrom": "arn:aws:secretsmanager:REGION:ACCOUNT_ID:secret:plumber/admin-token" },
+        { "name": "PLUMBER_CLOUD_NODE_TOKEN", "valueFrom": "arn:aws:secretsmanager:REGION:ACCOUNT_ID:secret:plumber/cloud-node-token" }
+      ],
+      "healthCheck": {
+        "command": ["CMD-SHELL", "curl --fail --silent http://127.0.0.1:8080/readyz || exit 1"],
+        "interval": 30,
+        "timeout": 3,
+        "retries": 3,
+        "startPeriod": 15
+      },
+      "readonlyRootFilesystem": true,
+      "linuxParameters": { "initProcessEnabled": true },
+      "logConfiguration": {
+        "logDriver": "awslogs",
+        "options": {
+          "awslogs-group": "/ecs/plumber-core",
+          "awslogs-region": "REGION",
+          "awslogs-stream-prefix": "core"
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+# Baseline Core config for the container image. Inject upstream and secrets via env.
+listen: "0.0.0.0:8080"
+upstream_url: ""
+fail_closed: true
+rate_limit_per_minute: 0
+max_body_bytes: 1048576
+node_id: ""
+audit_path: null
+cloud_url: null
+cloud_poll_seconds: 15
+cloud_node_token: null
+hitl_ttl_seconds: 300
+admin_token: null
+admin_allow_unauthenticated: false
+rules: []

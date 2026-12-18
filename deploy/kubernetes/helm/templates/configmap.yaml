@@ -1,0 +1,22 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "plumber-core.fullname" . }}-config
+  labels:
+    app.kubernetes.io/name: plumber-core
+    app.kubernetes.io/instance: {{ .Release.Name }}
+data:
+  config.yaml: |
+    listen: "0.0.0.0:8080"
+    upstream_url: {{ .Values.config.upstreamUrl | quote }}
+    fail_closed: {{ .Values.config.failClosed }}
+    rate_limit_per_minute: {{ .Values.config.rateLimitPerMinute }}
+    max_body_bytes: {{ .Values.config.maxBodyBytes }}
+    node_id: ""
+    audit_path: "/var/lib/plumber/audit.jsonl"
+    cloud_url: {{ if .Values.config.cloudUrl }}{{ .Values.config.cloudUrl | quote }}{{ else }}null{{ end }}
+    cloud_poll_seconds: {{ .Values.config.cloudPollSeconds }}
+    hitl_ttl_seconds: {{ .Values.config.hitlTtlSeconds }}
+    admin_allow_unauthenticated: false
+    rules:
+{{ toYaml .Values.config.rules | indent 6 }}

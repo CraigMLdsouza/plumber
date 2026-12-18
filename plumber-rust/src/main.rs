@@ -49,6 +49,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let cli = Cli::parse();
     let mut cfg = Config::load(std::path::Path::new(&cli.config))?;
+    cfg.apply_environment()?;
     if let Some(listen) = cli.listen {
         cfg.listen = listen;
     }
@@ -131,7 +132,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // /healthz and /admin routes take precedence (axum matches in reverse
     // registration order for overlapping patterns).
     let app = axum::Router::new()
-        .route("/healthz", axum::routing::get(|| async { "ok" }))
+        .route("/healthz", axum::routing::get(|| async { axum::http::StatusCode::NO_CONTENT }))
+        .route("/livez", axum::routing::get(|| async { axum::http::StatusCode::NO_CONTENT }))
+        .route("/readyz", axum::routing::get(|| async { axum::http::StatusCode::NO_CONTENT }))
         .route("/admin/approvals", axum::routing::get(admin_list_approvals))
         .route(
             "/admin/approvals/{id}",

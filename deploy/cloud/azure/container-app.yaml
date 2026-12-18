@@ -1,0 +1,55 @@
+# Azure Container Apps revision configuration.
+# Pre-create the named secrets (prefer Key Vault references with managed identity).
+properties:
+  configuration:
+    activeRevisionsMode: Single
+    ingress:
+      external: false
+      targetPort: 8080
+      transport: auto
+      allowInsecure: false
+  template:
+    scale:
+      minReplicas: 1
+      maxReplicas: 1
+    containers:
+      - name: plumber-core
+        image: ghcr.io/craigmldsouza/plumber-core:VERSION
+        resources:
+          cpu: 0.5
+          memory: 1Gi
+        env:
+          - name: PLUMBER_ENV
+            value: production
+          - name: PLUMBER_UPSTREAM_URL
+            value: https://generativelanguage.googleapis.com
+          - name: PLUMBER_FAIL_CLOSED
+            value: "true"
+          - name: PLUMBER_CLOUD_URL
+            value: https://YOUR-PLUMBER-CLOUD
+          - name: PLUMBER_ADMIN_TOKEN
+            secretRef: plumber-admin-token
+          - name: PLUMBER_CLOUD_NODE_TOKEN
+            secretRef: plumber-cloud-node-token
+        probes:
+          - type: Startup
+            httpGet:
+              path: /readyz
+              port: 8080
+            initialDelaySeconds: 2
+            periodSeconds: 2
+            failureThreshold: 30
+          - type: Liveness
+            httpGet:
+              path: /livez
+              port: 8080
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            failureThreshold: 3
+          - type: Readiness
+            httpGet:
+              path: /readyz
+              port: 8080
+            initialDelaySeconds: 3
+            periodSeconds: 5
+            failureThreshold: 3

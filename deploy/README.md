@@ -1,0 +1,142 @@
+# Production deployment
+
+Plumber uses a control-plane / data-plane model.
+
+- Data plane: deploy plumber-core as a standalone Rust HTTP/MCP proxy inside your VPC or private application network. It handles request traffic and enforces its local policy snapshot.
+- Control plane: optionally connect nodes outbound to Plumber Cloud using cloud_url, a per-node token, and optionally mTLS. Nodes poll policy bundles and send metadata-only heartbeats/telemetry; Cloud does not need inbound access to your private network.
+- Application / SDK: Python and other clients call the Core URL. The Python behavior runtime routes Gemini and Ollama requests through Core when PLUMBER_CORE_URL is set. A behavior-level model.base_url overrides that default.
+
+The official container image is ghcr.io/craigmldsouza/plumber-core. Use a release tag (not latest) in production and pin by digest for reproducible rollouts. The Python wheel and Rust container are separate artifacts and are versioned together on tagged releases.
+
+## 1. Docker Compose
+
+Requirements: Docker Engine with Compose v2.
+
+~~~bash
+cp deploy/docker/.env.example deploy/docker/.env
+# Edit deploy/docker/.env: set PLUMBER_UPSTREAM_URL and strong secrets.
+docker compose -f deploy/docker/compose.yaml up --build -d
+docker compose -f deploy/docker/compose.yaml ps
+curl http://127.0.0.1:8080/readyz
+~~~
+
+Compose binds to loopback by default, runs as a non-root user, drops Linux capabilities, enables a read-only root filesystem, and persists the JSONL audit file in a named volume. Put an authenticated reverse proxy or private load balancer in front before accepting remote traffic.
+
+Do not commit the real .env file. Prefer your platform secret store over environment files in production.
+
+## 2. Kubernetes: EKS, GKE, AKS, private clusters
+
+The Helm chart in deploy/kubernetes/helm is the recommended Kubernetes deployment. It creates a Deployment, ClusterIP Service, ConfigMap, and (by default) a persistent volume claim for the JSONL audit file. It uses non-root execution, a read-only root filesystem, dropped capabilities, resource requests/limits, and startup/liveness/readiness probes.
+
+Create secrets outside Helm (for example with External Secrets Operator, Sealed Secrets, or your approved secret manager):
+
+~~~bash
+kubectl create secret generic plumber-core-admin --from-literal=token="$PLUMBER_ADMIN_TOKEN"
+kubectl create secret generic plumber-core-cloud --from-literal=token="$PLUMBER_CLOUD_NODE_TOKEN"
+helm upgrade --install plumber ./deploy/kubernetes/helm \
+  --set config.upstreamUrl=https://generativelanguage.googleapis.com \
+  --set config.cloudUrl=https://YOUR-PLUMBER-CLOUD \
+  --set secrets.adminTokenSecret.name=plumber-core-admin \
+  --set secrets.cloudNodeTokenSecret.name=plumber-core-cloud
+~~~
+
+For local-only operation, leave config.cloudUrl empty and omit the Cloud token secret. Use TLS at your ingress / Gateway API implementation. Keep the Service private unless you intend to expose the proxy.
+
+**Replica safety:** the global rate counter, stateful rule counters, and human-approval registry are process-local. Keep replicaCount at 1 when using those features or a non-zero global rate limit. The default rollout strategy is Recreate, so upgrades can briefly interrupt proxy availability but will not deliberately overlap two stateful Core instances. Do not enable autoscaling for stateful enforcement until a shared distributed state/approval backend exists. Multiple replicas are only appropriate today for stateless policies with global rate limiting disabled and no human-approval/stateful-cap rules. Each replica has its own audit buffer and node identity.
+
+## 3. AWS ECS / Fargate
+
+Use deploy/cloud/aws/ecs-task-definition.json as a task-definition starting point. Replace account, region, image version, upstream, and Secrets Manager ARNs. Create the ECS service in private subnets and attach an internal Application Load Balancer. Keep the task role least-privilege.
+
+The sample enables a read-only root filesystem, container health checks, awslogs, and Secrets Manager injection. When Cloud sync is enabled, provide HTTPS PLUMBER_CLOUD_URL and a node-specific PLUMBER_CLOUD_NODE_TOKEN. Start with desired count 1 while stateful policies are enabled.
+
+## 4. Google Cloud Run
+
+Apply deploy/cloud/gcp/cloud-run.yaml after replacing image version, upstream URL, and Secret Manager secret names. Use internal ingress and configure VPC access to reach the upstream. The sample keeps one warm instance and enables instance-based CPU allocation because the optional Cloud sync agent runs in the background. Cloud Run supports startup, liveness, and readiness probes; Plumber exposes /readyz and /livez for them.
+
+~~~bash
+gcloud run services replace deploy/cloud/gcp/cloud-run.yaml --region YOUR_REGION
+~~~
+
+Cloud Run's local filesystem is ephemeral. Leave the file audit path unset and send metadata telemetry to Plumber Cloud, or integrate an external audit sink. Keep max instances at 1 when using in-memory stateful enforcement.
+
+## 5. Azure Container Apps
+
+Use deploy/cloud/azure/container-app.yaml as a revision template. Create the Container Apps environment and app, add plumber-admin-token and plumber-cloud-node-token as app secrets (prefer Key Vault references with managed identity), then apply the YAML with your image tag and upstream values:
+
+~~~bash
+az containerapp secret set -n plumber-core -g YOUR_RESOURCE_GROUP \
+  --secrets plumber-admin-token="$PLUMBER_ADMIN_TOKEN" plumber-cloud-node-token="$PLUMBER_CLOUD_NODE_TOKEN"
+az containerapp update -n plumber-core -g YOUR_RESOURCE_GROUP \
+  --yaml deploy/cloud/azure/container-app.yaml
+~~~
+
+Keep ingress internal and route through your approved internal gateway. The template defines startup, liveness, and readiness probes and pins min/max replicas to 1 for safety with the current in-memory state model. Use an external audit/log sink or Plumber Cloud telemetry; do not rely on ephemeral container storage.
+
+## 6. Python application integration
+
+Install the SDK in the application container independently:
+
+~~~bash
+pip install vaiibu-plumber
+~~~
+
+Set the Core service URL in the Python application:
+
+~~~bash
+PLUMBER_CORE_URL=http://plumber-core:8080
+~~~
+
+The Python runtime passes this base URL to Gemini and Ollama provider clients. A behavior can override it with model.base_url. Configure each Core node's upstream URL to the provider origin it serves (Gemini API origin for Gemini, Ollama origin for Ollama). Each Core process currently has one configured upstream_url, so use provider-specific Core services when an app calls multiple provider origins.
+
+For non-Python clients, point the provider base URL or MCP server URL at the Core Service. Core preserves request path and query and forwards to its configured upstream.
+
+## 7. Production checklist
+
+- Terminate external TLS at an approved ingress/load balancer; keep Core on a private network.
+- Overwrite caller-supplied tenant identity at a trusted authentication boundary. X-Tenant-ID and tenant= are not authentication.
+- Use PLUMBER_ADMIN_TOKEN from a secret manager. Unauthenticated admin mode is rejected when PLUMBER_ENV=production.
+- When Cloud sync is enabled in production, use HTTPS and a node token. mTLS is available through certificate/key/CA file settings.
+- Set resource requests/limits and configure startup, liveness, and readiness probes.
+- Keep audit files on durable storage or send metadata-only telemetry to an approved destination. Define retention and rotation.
+- Pin images by release version and preferably OCI digest; promote the same image between environments.
+- Start with one replica for global rate limits, stateful caps, or human approvals. These stores are currently process-local.
+- Load-test with real upstream latency, model payload sizes, provider timeouts, and expected concurrency.
+
+## 8. Configuration environment variables
+
+Environment variables override YAML settings:
+
+| Variable | Purpose |
+|---|---|
+| PLUMBER_ENV | Set production to enforce safety checks |
+| PLUMBER_LISTEN | Bind address; use 0.0.0.0:8080 in containers |
+| PLUMBER_UPSTREAM_URL | Upstream base URL for this Core node |
+| PLUMBER_FAIL_CLOSED | Boolean global enforcement default |
+| PLUMBER_RATE_LIMIT_PER_MINUTE | Per-process tenant rate cap; 0 disables |
+| PLUMBER_MAX_BODY_BYTES | Request/response body size cap |
+| PLUMBER_NODE_ID | Unique node identity; otherwise hostname fallback |
+| PLUMBER_AUDIT_PATH | Local JSONL audit path; empty disables file output |
+| PLUMBER_CLOUD_URL | Optional Plumber Cloud base URL |
+| PLUMBER_CLOUD_POLL_SECONDS | Policy / telemetry polling interval |
+| PLUMBER_CLOUD_NODE_TOKEN | Per-node Cloud token |
+| PLUMBER_CLOUD_CLIENT_CERT_PEM / PLUMBER_CLOUD_CLIENT_KEY_PEM | mTLS client certificate / key file paths |
+| PLUMBER_CLOUD_CA_PEM | Additional Cloud CA certificate path |
+| PLUMBER_HITL_TTL_SECONDS | Human-approval timeout |
+| PLUMBER_ADMIN_TOKEN | Admin API bearer token |
+| PLUMBER_ADMIN_ALLOW_UNAUTHENTICATED | Development-only; forbidden in production |
+| PLUMBER_HITL_WEBHOOK_URL | Metadata-only approval webhook |
+
+The Core configuration remains YAML-first for complex rules. Invalid booleans/numbers fail startup rather than being silently ignored.
+
+## Architecture references
+
+This architecture follows established control-plane/data-plane separation and Kubernetes-native declarative configuration used by Envoy Gateway and Kong AI Gateway. The data plane remains in the customer network; control-plane connectivity is outbound and can carry configuration and operational metadata without placing customer request payloads in the management plane.
+
+- https://developer.konghq.com/ai-gateway/architecture/
+- https://gateway.envoyproxy.io/docs/concepts/
+- https://docs.litellm.ai/docs/proxy/prod
+- https://docs.docker.com/build/building/best-practices/
+- https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task_definition_parameters.html
+- https://cloud.google.com/run/docs/configuring/healthchecks
+- https://learn.microsoft.com/azure/container-apps/health-probes
