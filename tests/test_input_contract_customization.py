@@ -119,6 +119,8 @@ def test_input_boundary_supports_csv_coercion_missing_values_and_explicit_ignore
         "ignored_fields": ["empty_export_column", "historical_label"],
         "missing_fields": ["collision_type"],
         "coerced_fields": ["approved", "injury", "premium", "property", "total", "vehicle", "vehicle_count"],
+        "aliased_fields": [],
+        "normalized_fields": [],
         "prompt_fields": None,
     }
     # Contract validation must not echo claim addresses or other raw input values.
