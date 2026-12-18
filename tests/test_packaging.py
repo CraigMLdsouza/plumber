@@ -23,6 +23,7 @@ def test_public_api_is_exported():
 def test_behavior_contracts_are_bundled():
     assert "summarize_ticket" in plumber.BEHAVIORS
     assert "triage_lead" in plumber.BEHAVIORS
+    assert "insurance_claim_triage.v1" in plumber.BEHAVIORS
 
 
 def test_bundled_behavior_can_be_linted():

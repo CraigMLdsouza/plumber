@@ -400,7 +400,7 @@ class TestValidateOutput(unittest.TestCase):
         schema = {"priority": {"type": "enum", "values": ["low", "medium", "high"]}}
         with self.assertRaises(OutputContractError) as ctx:
             validate_output({"priority": "critical"}, schema)
-        self.assertIn("critical", str(ctx.exception))
+        self.assertNotIn("critical", str(ctx.exception))
 
     def test_array_of_strings_passes(self):
         schema = {"tags": {"type": "array", "items": "string"}}

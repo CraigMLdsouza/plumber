@@ -1,0 +1,58 @@
+# Insurance claims contract example
+
+This example demonstrates how Plumber can adapt a behavior contract to one
+specific source format without baking that source's assumptions into the SDK.
+
+The bundled behavior is
+`src/vaiibu/plumber/behaviors/insurance_claim_triage.v1.yaml`.
+
+## What this contract declares
+
+- The dataset's 38 operational feature columns, with categorical enums and
+  explicit integer, float, and ISO date fields.
+- Opt-in numeric coercion for CSV text fields, plus per-field minimum/maximum
+  bounds.
+- The literal `?` marker as a missing value for only three optional fields:
+  `collision_type`, `property_damage`, and `police_report_available`.
+- Explicitly ignored source columns: `fraud_reported` and `_c39`. The former
+  is a historical target label, not a feature and must not be passed to a
+  production model; the latter is an empty export column.
+- An explicit model-prompt allow-list containing only `incident_severity`.
+  The rest of the record is still contract-validated, but identifiers and
+  location fields are not sent if execution falls through to a model.
+- A sum check ensuring injury, property, and vehicle claim amounts equal the
+  total claim amount.
+- A date-order check requiring the policy bind date to be on or before the
+  incident date.
+- A deterministic example output that mirrors the source-reported incident
+  severity. It does not predict fraud, decide coverage, or adjudicate claims.
+
+The rest of the SDK stays domain-agnostic. Other behaviors can choose different
+types, enums, missing markers, ignored fields, coercion rules, range checks,
+and cross-field validations. By default, Plumber continues to reject unexpected
+fields and invalid types.
+
+## Run against a CSV
+
+Until the next PyPI release includes these input-contract features, install the SDK from this updated repository checkout:
+
+```bash
+python -m pip install -e .
+python examples/insurance_claims/validate_dataset.py ./insurance_claims.csv
+```
+
+The published `vaiibu-plumber==0.2.0` predates this contract syntax and must not be used to run this example.
+
+The script sends each raw `csv.DictReader` row through the behavior contract.
+The contract handles the explicitly configured type conversions, unknown
+markers, ignored metadata, and semantic checks. It prints row numbers and
+failure reasons, not claim contents.
+
+Use `--fail-on-reject` in CI when any rejected row should fail the job:
+
+```bash
+python examples/insurance_claims/validate_dataset.py ./insurance_claims.csv --fail-on-reject
+```
+
+A contract rejection is not a row repair. Investigate the source record and
+choose the correct business policy; do not silently rewrite the input data.
