@@ -230,3 +230,16 @@ def test_insurance_csv_runner_is_syntax_valid():
         / "validate_dataset.py"
     )
     compile(runner.read_text(encoding="utf-8"), str(runner), "exec")
+
+
+
+def test_insurance_contract_preserves_string_enums_after_yaml_loading():
+    behavior = runtime_module.load_behavior("insurance_claim_triage.v1")
+    schema = behavior["input"]["schema"]
+
+    assert schema["property_damage"]["values"] == ["NO", "YES"]
+    assert schema["police_report_available"]["values"] == ["NO", "YES"]
+    assert "93" in schema["auto_model"]["values"]
+    assert "95" in schema["auto_model"]["values"]
+    assert 93 not in schema["auto_model"]["values"]
+    assert 95 not in schema["auto_model"]["values"]
