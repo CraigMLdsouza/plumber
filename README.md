@@ -41,7 +41,7 @@ The first Core invocation requires network access to GitHub Releases. Subsequent
 - macOS Intel (x86_64)
 - Windows x86_64
 
-Apple Silicon macOS, Alpine/musl Linux, Windows ARM64 and other targets are not covered by the v0.2.1 prebuilt binaries. Build Core from source for unsupported environments, or set VAIIBU_PLUMBER_CORE_PATH to an executable you manage. The Python launcher reports Apple Silicon as unsupported instead of attempting to download a non-existent asset.
+Apple Silicon macOS, Alpine/musl Linux, Windows ARM64 and other targets are not covered by the v0.2.1 prebuilt binaries. Build Core from source for unsupported environments, or set VAIIBU_PLUMBER_CORE_PATH to an executable you manage. The clearer Apple Silicon unsupported-platform error is a post-v0.2.1 fix on main and will ship in a subsequent package release; the published v0.2.1 launcher may try the missing asset and then fail.
 
 The cached binary can be overridden explicitly:
 
