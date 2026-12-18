@@ -207,6 +207,14 @@ jobs:
                   self.end_headers()
                   self.wfile.write(payload)
               def do_GET(self):
+                  if self.path == "/large":
+                      payload = b"x" * 2048
+                      self.send_response(200)
+                      self.send_header("content-type", "application/octet-stream")
+                      self.send_header("content-length", str(len(payload)))
+                      self.end_headers()
+                      self.wfile.write(payload)
+                      return
                   if self.path != "/stream":
                       self.send_error(404)
                       return
@@ -243,6 +251,7 @@ jobs:
             --read-only --tmpfs /tmp:rw,noexec,nosuid,size=16m \
             --cap-drop ALL --security-opt no-new-privileges:true \
             --env PLUMBER_ENV=production \
+            --env PLUMBER_MAX_BODY_BYTES=1024 \
             --env PLUMBER_UPSTREAM_URL=http://host.docker.internal:19001 \
             --env 'PLUMBER_UPSTREAM_ROUTES=[{"name":"alternate","path_prefix":"/alt","upstream_url":"http://host.docker.internal:19002","strip_prefix":true}]' \
             plumber-core:ci
@@ -280,9 +289,17 @@ jobs:
           assert b"data: second" in remainder, remainder
           connection.close()
           print(f"Streaming first event delivered in {first_chunk_seconds:.3f}s")
+
+          large_connection = HTTPConnection("127.0.0.1", 18080, timeout=2)
+          large_connection.request("GET", "/alt/large")
+          large_response = large_connection.getresponse()
+          large_body = large_response.read()
+          assert large_response.status == 413, large_response.status
+          assert b"upstream_response_too_large" in large_body, large_body
+          large_connection.close()
           PY
           metrics=$(curl --fail --silent http://127.0.0.1:18080/metrics)
-          echo "$metrics" | grep -q 'plumber_http_requests_total 3'
+          echo "$metrics" | grep -q 'plumber_http_requests_total 4'
           echo "$metrics" | grep -q 'plumber_http_active_requests 0'
       - name: Container logs on failure
         if: failure()
