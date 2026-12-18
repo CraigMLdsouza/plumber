@@ -27,10 +27,12 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::Response,
 };
-use futures_util::{stream, StreamExt};
+use futures_core::Stream;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 use tokio::sync::RwLock as TokioRwLock;
 
@@ -445,6 +447,21 @@ fn approval_denied_response(
     }
 }
 
+/// Adapts a bounded Tokio channel to a byte stream for Axum's response body.
+struct ChannelStream<T> {
+    receiver: tokio::sync::mpsc::Receiver<T>,
+}
+
+impl<T> Unpin for ChannelStream<T> {}
+
+impl<T> Stream for ChannelStream<T> {
+    type Item = T;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.receiver.poll_recv(cx)
+    }
+}
+
 fn forwarded_path_and_query(uri: &axum::http::Uri, route: &UpstreamRoute) -> String {
     let original_path = uri.path();
     let path = if route.strip_prefix {
@@ -567,15 +584,17 @@ async fn forward(
                     );
                 }
             }
-            let upstream_body = Box::pin(up.bytes_stream());
-            let response_stream = stream::unfold(
-                (upstream_body, 0usize, false),
-                move |(mut source, total, terminated)| async move {
-                    if terminated {
-                        return None;
-                    }
-                    match source.next().await {
-                        Some(Ok(chunk)) => {
+            // A small bounded channel lets the caller apply back-pressure:
+            // Core reads only a few chunks ahead and never accumulates the
+            // complete response in memory.
+            let (sender, receiver) = tokio::sync::mpsc::channel::<
+                Result<axum::body::Bytes, std::io::Error>
+            >(4);
+            tokio::spawn(async move {
+                let mut total = 0usize;
+                loop {
+                    match up.chunk().await {
+                        Ok(Some(chunk)) => {
                             let next_total = total.saturating_add(chunk.len());
                             if next_total > limit {
                                 tracing::warn!(
@@ -586,20 +605,26 @@ async fn forward(
                                     std::io::ErrorKind::InvalidData,
                                     "upstream response exceeded configured body limit",
                                 );
-                                Some((Err(error), (source, next_total, true)))
-                            } else {
-                                Some((Ok(chunk), (source, next_total, false)))
+                                let _ = sender.send(Err(error)).await;
+                                break;
+                            }
+                            total = next_total;
+                            if sender.send(Ok(chunk)).await.is_err() {
+                                break; // caller disconnected; cancel upstream read
                             }
                         }
-                        Some(Err(error)) => {
+                        Ok(None) => break,
+                        Err(error) => {
                             tracing::warn!(%error, "upstream response stream failed");
-                            let io_error = std::io::Error::other("upstream response stream failed");
-                            Some((Err(io_error), (source, total, true)))
+                            let _ = sender
+                                .send(Err(std::io::Error::other("upstream response stream failed")))
+                                .await;
+                            break;
                         }
-                        None => None,
                     }
-                },
-            );
+                }
+            });
+            let response_stream = ChannelStream { receiver };
             audit_event(state, tenant, request_id, uri.path(), method.as_str(), &tool_name,
                 "allow", vec![], vec![], started);
             let mut response = Response::new(Body::from_stream(response_stream));
