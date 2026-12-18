@@ -123,10 +123,22 @@ input:
       type: enum
       values: [Rejected, Approved]
     rejection_reason:
-      type: string
+      type: enum
       optional: true
-      missing_values: ["", null]
-      max_length: 80
+      missing_values: ["N/A", "", null]
+      values:
+        - AYUSH_Non_Accredited_Hospital
+        - Exceeds_Reasonable_Customary_Rate
+        - Fraud_Detected
+        - Free_Look_Cancellation
+        - Incomplete_Documentation
+        - Late_Claim_Submission
+        - Non_Disclosure_Of_Material_Fact
+        - PED_Waiting_Period_Not_Served
+        - Policy_Lapsed
+        - Pre_Auth_Rejected
+        - Provider_Blacklisted
+        - Sum_Insured_Exhausted
 
   validation:
     compare:
