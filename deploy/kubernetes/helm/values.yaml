@@ -29,6 +29,7 @@ config:
   tenantIdentityPublicKey: ""
   requireSignedPolicies: false
   cloudPolicyPublicKey: ""
+  cloudPolicyPublicKeys: {}
   hitlTtlSeconds: 300
   rules: []
 

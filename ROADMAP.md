@@ -38,13 +38,15 @@ Current boundary: rate limits, stateful rule counters, approval metadata and dec
 Goal: ensure nodes enforce only authenticated, current, customer-authorized policy.
 
 - [x] Implement Core-side Ed25519 verification against a pinned 32-byte public key, strict rejection mode and tamper/wrong-key tests.
-- [ ] Integrate the Cloud publisher's Ed25519 signing workflow, protected private-key storage, key rotation and overlap/revocation procedure.
+- [x] Add an offline Ed25519 policy publisher CLI for key generation, bundle signing, verification and PKCS#8 private-key permission checks.
+- [x] Add V2 key-ID-bound signatures and Core keyring verification with overlapping-key rotation and explicit key revocation by removing a trusted key ID.
+- [ ] Integrate the signer with the hosted Cloud policy API and production KMS/HSM-backed private-key lifecycle; the hosted Cloud service is not present in this repository.
 - [ ] Add node registration and revocable per-node identity.
 - [ ] Add mTLS certificate rotation and documented overlap/expiry behavior.
 - [x] Add an opt-in Ed25519-signed tenant assertion contract; strict mode ignores legacy tenant hints, rejects expired/invalid assertions and forwards only the verified tenant.
 - [x] Add Redis-backed nonce replay protection across Core replicas and tests for valid, tampered, stale, spoofed and replayed assertions.
 - [x] Document the trusted-ingress contract and public-key configuration in Docker Compose, Helm, ECS, Cloud Run and Azure examples.
-- [ ] Add standard gateway/ingress adapters and support Ed25519 key IDs with overlapping rotation/revocation.
+- [ ] Add standard gateway/ingress adapters and support tenant-identity key IDs with overlapping rotation/revocation.
 - [ ] Add admin API roles/permissions beyond a single shared token.
 - [ ] Add policy versions, monotonic rollback protection, staged activation and rollback to last-known-good.
 - [ ] Add replay protection and expiry to policy packages and node credentials (tenant assertion replay protection is implemented separately).

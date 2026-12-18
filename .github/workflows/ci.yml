@@ -95,6 +95,31 @@ jobs:
       - name: Runtime config smoke test
         run: ./target/release/plumber-core --config configs/default.yaml --print-config
 
+      - name: Policy publisher CLI smoke test
+        run: |
+          temp_dir=$(mktemp -d)
+          trap 'rm -rf "$temp_dir"' EXIT
+          ./target/release/plumber-policy keygen \
+            --key-id ci-publisher \
+            --private-key "$temp_dir/publisher.pk8" \
+            --public-keys "$temp_dir/public-keys.json"
+          cat > "$temp_dir/policy.yaml" <<'YAML'
+          version: ci-policy-v1
+          rules:
+            - name: ci-allow
+              enabled: true
+              action: allow
+              window_seconds: 60
+          YAML
+          ./target/release/plumber-policy sign \
+            --input "$temp_dir/policy.yaml" \
+            --output "$temp_dir/policy.signed.json" \
+            --key-id ci-publisher \
+            --private-key "$temp_dir/publisher.pk8"
+          ./target/release/plumber-policy verify \
+            --input "$temp_dir/policy.signed.json" \
+            --public-keys "$temp_dir/public-keys.json"
+
   docker:
     name: Docker image smoke test
     runs-on: ubuntu-latest
@@ -137,10 +162,17 @@ jobs:
             --set config.tenantIdentityPublicKey=1111111111111111111111111111111111111111111111111111111111111111 \
             --set config.requireSignedPolicies=true \
             --set config.cloudPolicyPublicKey=1111111111111111111111111111111111111111111111111111111111111111 \
+            --set config.cloudPolicyPublicKeys.publisherCi=2222222222222222222222222222222222222222222222222222222222222222 \
             --set secrets.redisUrlSecret.name=plumber-redis-url \
             --set secrets.cloudNodeTokenSecret.name=plumber-cloud-token)
           echo "$rendered" | grep -q 'name: PLUMBER_TENANT_IDENTITY_PUBLIC_KEY'
+          echo "$rendered" | grep -q 'name: PLUMBER_CLOUD_POLICY_PUBLIC_KEYS'
+          echo "$rendered" | grep -q 'publisherCi.*2222222222222222222222222222222222222222222222222222222222222222'
           echo "$rendered" | grep -q 'value: "1111111111111111111111111111111111111111111111111111111111111111"'
+          if helm template plumber deploy/kubernetes/helm --set config.requireSignedPolicies=true >/dev/null 2>&1; then
+            echo "Helm chart accepted strict policy signatures without a trusted key"
+            exit 1
+          fi
           if helm template plumber deploy/kubernetes/helm --set tenantIdentityRequired=true >/dev/null 2>&1; then
             echo "Helm chart accepted signed tenant identity without shared Redis"
             exit 1

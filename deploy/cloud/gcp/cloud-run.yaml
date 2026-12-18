@@ -34,6 +34,8 @@ spec:
               value: ""
             - name: PLUMBER_CLOUD_POLICY_PUBLIC_KEY
               value: ""
+            - name: PLUMBER_CLOUD_POLICY_PUBLIC_KEYS
+              value: "{}"
             - name: PLUMBER_UPSTREAM_URL
               value: https://generativelanguage.googleapis.com
             - name: PLUMBER_FAIL_CLOSED

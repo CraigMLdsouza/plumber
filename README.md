@@ -51,6 +51,10 @@ The cached binary can be overridden explicitly:
     # PowerShell
     $env:VAIIBU_PLUMBER_CORE_PATH = "C:\tools\plumber-core.exe"
 
+## Rust policy publisher
+
+The Rust package also builds an offline Ed25519 policy publisher CLI. It generates signing keys, signs YAML/JSON policy bundles, verifies signatures, and supports overlapping public-key rotation in Core. See [the policy signing and key rotation guide](plumber-rust/POLICY_SIGNING.md). Keep publisher private keys outside the repository and Core data-plane deployment.
+
 ## Python SDK
 
 Install only the model provider used by your behavior definitions:
