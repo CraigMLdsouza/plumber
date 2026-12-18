@@ -70,7 +70,7 @@ fn signing_payload(bundle: &PolicyBundle) -> Result<Vec<u8>, String> {
         &serde_json::to_value(&bundle.rules).map_err(|e| e.to_string())?
     ).map_err(|e| e.to_string())?;
     let version = bundle.version.as_bytes();
-    let mut payload = b"plumber-policy-bundle:v1\\0".to_vec();
+    let mut payload = b"plumber-policy-bundle:v1\0".to_vec();
     payload.extend_from_slice(&(version.len() as u64).to_be_bytes());
     payload.extend_from_slice(version);
     payload.extend_from_slice(&(canonical_rules.len() as u64).to_be_bytes());
