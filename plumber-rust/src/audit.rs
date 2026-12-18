@@ -1,4 +1,6 @@
-//! Metadata-only audit events (PRD §4.2 immutable audit trails).
+//! Metadata-only audit events written as append-only JSONL records and queued
+//! for optional control-plane delivery. Local files are not tamper-evident
+//! ledgers; production retention/export controls belong to the deployment.
 //!
 //! Events NEVER contain payloads (prompts, tool arguments, responses) —
 //! only timestamps, rule ids, allow/block/flag outcomes, node id, tool names
@@ -38,23 +40,23 @@ pub struct AuditLog {
 }
 
 impl AuditLog {
-    pub fn new(node_id: String, path: Option<&str>) -> AuditLog {
-        let file = path.and_then(|p| {
-            std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(p)
-                .ok()
-                .map(|f| std::sync::Arc::new(Mutex::new(f)))
-        });
-        if path.is_some() && file.is_none() {
-            tracing::warn!(path, "could not open audit file; events buffered for cloud only");
-        }
-        AuditLog {
+    /// Open the configured audit file before accepting traffic. A configured
+    /// path that cannot be opened is a startup error, not a silent downgrade.
+    pub fn new(node_id: String, path: Option<&str>) -> Result<AuditLog, std::io::Error> {
+        let file = path
+            .map(|path| {
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+                    .map(|file| std::sync::Arc::new(Mutex::new(file)))
+            })
+            .transpose()?;
+        Ok(AuditLog {
             node_id,
             file,
             buffer: std::sync::Arc::new(Mutex::new(Vec::new())),
-        }
+        })
     }
 
     pub fn record(&self, mut event: AuditEvent) {
@@ -62,10 +64,15 @@ impl AuditLog {
             event.node_id = self.node_id.clone();
         }
         if let Some(file) = &self.file {
-            if let Ok(mut f) = file.lock() {
-                if let Ok(line) = serde_json::to_string(&event) {
-                    let _ = writeln!(f, "{line}");
+            let mut file = file.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            match serde_json::to_string(&event) {
+                Ok(line) => {
+                    if let Err(error) = writeln!(file, "{line}") {
+                        // Never include event contents in an error log.
+                        tracing::error!(%error, "audit file write failed; event remains queued for control-plane delivery");
+                    }
                 }
+                Err(error) => tracing::error!(%error, "audit event serialization failed"),
             }
         }
         if let Ok(mut buf) = self.buffer.lock() {
@@ -104,6 +111,46 @@ impl AuditLog {
             let mut merged = events;
             merged.append(&mut *buf);
             *buf = merged;
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn event() -> AuditEvent {
+            AuditEvent {
+                ts: "2026-12-19T00:00:00Z".into(),
+                node_id: String::new(),
+                tenant: "tenant-test".into(),
+                request_id: "request-test".into(),
+                path: "/v1/test".into(),
+                method: "POST".into(),
+                tool: None,
+                outcome: "allow".into(),
+                rules: Vec::new(),
+                reasons: Vec::new(),
+                latency_ms: 1.0,
+            }
+        }
+
+        #[test]
+        fn configured_audit_path_must_open_successfully() {
+            let directory = std::env::temp_dir();
+            assert!(AuditLog::new("node".into(), Some(directory.to_string_lossy().as_ref())).is_err());
+        }
+
+        #[test]
+        fn audit_file_receives_payload_free_jsonl() {
+            let path = std::env::temp_dir().join(format!("plumber-audit-{}.jsonl", uuid::Uuid::new_v4()));
+            let path_text = path.to_string_lossy().to_string();
+            let log = AuditLog::new("node-a".into(), Some(&path_text)).unwrap();
+            log.record(event());
+            let contents = std::fs::read_to_string(&path).unwrap();
+            assert_eq!(contents.lines().count(), 1);
+            assert!(contents.contains("\"node_id\":\"node-a\""));
+            assert!(!contents.contains("prompt"));
+            std::fs::remove_file(path).unwrap();
         }
     }
 }
