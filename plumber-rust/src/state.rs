@@ -1,117 +1,492 @@
-//! Embedded cross-request state store (PRD FR-2).
+//! Shared cross-request state for policy enforcement.
 //!
-//! Sliding-window counters keyed by (tenant, rule). Timestamps are pruned
-//! lazily on access; the map is bounded by sweeping stale keys periodically
-//! from `check` itself (no background task needed for correctness).
+//! Local development defaults to an in-memory sliding-window store. Production
+//! fleets can configure Redis or Valkey using PLUMBER_REDIS_URL. The Redis
+//! sliding-window decision uses a single Lua script (prune, count, check, add,
+//! expiry) so concurrent Core replicas cannot race past a configured limit.
 
+use rustls::pki_types::ServerName;
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufStream};
+use tokio::net::TcpStream;
+use tokio::sync::Mutex as TokioMutex;
 
-#[derive(Default)]
+const REDIS_RATE_SCRIPT: &str = r#"
+local key = KEYS[1]
+local now = tonumber(ARGV[1])
+local window = tonumber(ARGV[2])
+local limit = tonumber(ARGV[3])
+local member = ARGV[4]
+
+redis.call('ZREMRANGEBYSCORE', key, '-inf', now - window)
+local current = redis.call('ZCARD', key)
+if limit > 0 and current >= limit then
+  redis.call('PEXPIRE', key, window + 5000)
+  return 0
+end
+
+redis.call('ZADD', key, now, member)
+redis.call('PEXPIRE', key, window + 5000)
+return 1
+"#;
+
+const REDIS_CONNECTIONS_PER_PROCESS: usize = 16;
+const REDIS_COMMAND_TIMEOUT: Duration = Duration::from_secs(2);
+
+trait RedisIo: AsyncRead + AsyncWrite {}
+impl<T: AsyncRead + AsyncWrite> RedisIo for T {}
+type BoxedRedisIo = Box<dyn RedisIo + Send + Unpin>;
+
+#[derive(Debug)]
+struct RedisSettings {
+    host: String,
+    port: u16,
+    username: Option<String>,
+    password: Option<String>,
+    database: u32,
+    tls: bool,
+}
+
+impl RedisSettings {
+    fn parse(value: &str) -> Result<Self, String> {
+        let url = url::Url::parse(value)
+            .map_err(|_| "PLUMBER_REDIS_URL must be a valid Redis URL".to_string())?;
+        if !matches!(url.scheme(), "redis" | "rediss") {
+            return Err("PLUMBER_REDIS_URL must use redis:// or rediss://".into());
+        }
+        let host = url.host_str()
+            .ok_or_else(|| "PLUMBER_REDIS_URL must include a hostname".to_string())?
+            .to_string();
+        let port = url.port().unwrap_or(6379);
+        let username = if url.username().is_empty() {
+            None
+        } else {
+            Some(decode_url_component(url.username())?)
+        };
+        let password = url.password().map(decode_url_component).transpose()?
+            .filter(|value| !value.is_empty());
+        let database = if url.path() == "/" || url.path().is_empty() {
+            0
+        } else {
+            url.path().trim_matches('/').parse::<u32>()
+                .map_err(|_| "PLUMBER_REDIS_URL database path must be a non-negative integer".to_string())?
+        };
+        if url.query().is_some() || url.fragment().is_some() {
+            return Err("PLUMBER_REDIS_URL must not contain a query string or fragment".into());
+        }
+        Ok(Self {
+            host,
+            port,
+            username,
+            password,
+            database,
+            tls: url.scheme() == "rediss",
+        })
+    }
+}
+
+fn decode_url_component(value: &str) -> Result<String, String> {
+    let bytes = value.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return Err("PLUMBER_REDIS_URL contains invalid percent encoding".into());
+            }
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3])
+                .map_err(|_| "PLUMBER_REDIS_URL contains invalid percent encoding".to_string())?;
+            let byte = u8::from_str_radix(hex, 16)
+                .map_err(|_| "PLUMBER_REDIS_URL contains invalid percent encoding".to_string())?;
+            decoded.push(byte);
+            i += 3;
+        } else {
+            decoded.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(decoded)
+        .map_err(|_| "PLUMBER_REDIS_URL credentials must be valid UTF-8".into())
+}
+
+#[derive(Debug)]
+enum RespValue {
+    Simple(String),
+    Integer(i64),
+}
+
+struct RedisConnection {
+    stream: BufStream<BoxedRedisIo>,
+}
+
+impl RedisConnection {
+    async fn connect(settings: &RedisSettings) -> Result<Self, String> {
+        let tcp = TcpStream::connect((settings.host.as_str(), settings.port))
+            .await
+            .map_err(|_| "could not connect to Redis/Valkey".to_string())?;
+        tcp.set_nodelay(true).map_err(|_| "could not configure Redis TCP socket".to_string())?;
+
+        let io: BoxedRedisIo = if settings.tls {
+            let _ = rustls::crypto::ring::default_provider().install_default();
+            let mut roots = rustls::RootCertStore::empty();
+            roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+            let config = rustls::ClientConfig::builder()
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+            let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
+            let server_name = ServerName::try_from(settings.host.clone())
+                .map_err(|_| "Redis TLS hostname is invalid".to_string())?;
+            let tls = tokio::time::timeout(
+                REDIS_COMMAND_TIMEOUT,
+                connector.connect(server_name, tcp),
+            )
+            .await
+            .map_err(|_| "Redis TLS handshake timed out".to_string())?
+            .map_err(|_| "Redis TLS handshake failed; verify the hostname and certificate chain".to_string())?;
+            Box::new(tls)
+        } else {
+            Box::new(tcp)
+        };
+
+        let mut connection = Self { stream: BufStream::new(io) };
+        if let Some(password) = &settings.password {
+            let args = if let Some(username) = &settings.username {
+                vec!["AUTH".to_string(), username.clone(), password.clone()]
+            } else {
+                vec!["AUTH".to_string(), password.clone()]
+            };
+            connection.command(&args).await?;
+        }
+        if settings.database != 0 {
+            connection.command(&["SELECT".into(), settings.database.to_string()]).await?;
+        }
+        Ok(connection)
+    }
+
+    async fn command(&mut self, args: &[String]) -> Result<RespValue, String> {
+        let mut encoded = format!("*{}\r\n", args.len()).into_bytes();
+        for arg in args {
+            encoded.extend_from_slice(format!("{}{}\r\n", "$", arg.as_bytes().len()).as_bytes());
+            encoded.extend_from_slice(arg.as_bytes());
+            encoded.extend_from_slice(b"\r\n");
+        }
+        self.stream.write_all(&encoded).await
+            .map_err(|_| "Redis command write failed".to_string())?;
+        self.stream.flush().await
+            .map_err(|_| "Redis command flush failed".to_string())?;
+        read_resp(&mut self.stream).await
+    }
+}
+
+async fn read_resp<R: tokio::io::AsyncBufRead + Unpin>(reader: &mut R) -> Result<RespValue, String> {
+    let mut line = String::new();
+    reader.read_line(&mut line).await
+        .map_err(|_| "Redis response read failed".to_string())?;
+    if line.is_empty() {
+        return Err("Redis connection closed unexpectedly".into());
+    }
+    let prefix = line.as_bytes()[0];
+    let content = line.trim_end_matches(|ch| ch == '\r' || ch == '\n');
+    match prefix {
+        b'+' => Ok(RespValue::Simple(content[1..].to_string())),
+        b'-' => Err(format!("Redis returned an error: {}", content.get(1..).unwrap_or("unknown error"))),
+        b':' => content[1..].parse::<i64>()
+            .map(RespValue::Integer)
+            .map_err(|_| "Redis returned an invalid integer".into()),
+        _ => Err("Redis returned an unexpected RESP value type".into()),
+    }
+}
+
+struct RedisBackend {
+    settings: RedisSettings,
+    slots: Vec<TokioMutex<Option<RedisConnection>>>,
+    next_slot: AtomicUsize,
+}
+
+impl RedisBackend {
+    fn new(settings: RedisSettings) -> Self {
+        Self {
+            settings,
+            slots: (0..REDIS_CONNECTIONS_PER_PROCESS)
+                .map(|_| TokioMutex::new(None))
+                .collect(),
+            next_slot: AtomicUsize::new(0),
+        }
+    }
+
+    async fn command(&self, args: &[String]) -> Result<RespValue, String> {
+        let index = self.next_slot.fetch_add(1, Ordering::Relaxed) % self.slots.len();
+        let mut slot = self.slots[index].lock().await;
+        if slot.is_none() {
+            let connection = tokio::time::timeout(
+                REDIS_COMMAND_TIMEOUT,
+                RedisConnection::connect(&self.settings),
+            )
+            .await
+            .map_err(|_| "Redis connection timed out".to_string())??;
+            *slot = Some(connection);
+        }
+        let result = tokio::time::timeout(
+            REDIS_COMMAND_TIMEOUT,
+            slot.as_mut().expect("Redis connection was initialized").command(args),
+        )
+        .await;
+        match result {
+            Ok(Ok(value)) => Ok(value),
+            Ok(Err(error)) => {
+                *slot = None;
+                Err(error)
+            }
+            Err(_) => {
+                *slot = None;
+                Err("Redis command timed out; the connection was reset".into())
+            }
+        }
+    }
+
+    async fn ping(&self) -> bool {
+        matches!(
+            self.command(&["PING".to_string()]).await,
+            Ok(RespValue::Simple(value)) if value == "PONG"
+        )
+    }
+
+    async fn check_and_record(&self, key: &str, limit: usize, window: Duration) -> Result<bool, String> {
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let window_ms = window.as_millis().min(i64::MAX as u128) as i64;
+        let args = vec![
+            "EVAL".to_string(),
+            REDIS_RATE_SCRIPT.to_string(),
+            "1".to_string(),
+            key.to_string(),
+            now_ms.to_string(),
+            window_ms.to_string(),
+            limit.to_string(),
+            uuid::Uuid::new_v4().to_string(),
+        ];
+        match self.command(&args).await? {
+            RespValue::Integer(1) => Ok(true),
+            RespValue::Integer(0) => Ok(false),
+            _ => Err("Redis shared-state script returned an unexpected response".into()),
+        }
+    }
+
+    async fn count(&self, key: &str, window: Duration) -> Result<usize, String> {
+        let cutoff = chrono::Utc::now().timestamp_millis()
+            .saturating_sub(window.as_millis().min(i64::MAX as u128) as i64);
+        let args = vec![
+            "ZCOUNT".to_string(),
+            key.to_string(),
+            format!("({cutoff}"),
+            "+inf".to_string(),
+        ];
+        match self.command(&args).await? {
+            RespValue::Integer(value) if value >= 0 => Ok(value as usize),
+            _ => Err("Redis shared-state count returned an unexpected response".into()),
+        }
+    }
+}
+
+#[derive(Clone)]
+enum Backend {
+    Memory(Arc<Mutex<HashMap<(String, String), Vec<Instant>>>>),
+    Redis(Arc<RedisBackend>),
+}
+
+#[derive(Clone)]
 pub struct StateStore {
-    inner: Mutex<HashMap<(String, String), Vec<Instant>>>,
+    backend: Backend,
+}
+
+impl Default for StateStore {
+    fn default() -> Self { Self::new() }
 }
 
 impl StateStore {
+    /// Create a process-local store. Suitable for development and single-node
+    /// deployments only; production fleets should configure Redis/Valkey.
     pub fn new() -> Self {
-        StateStore::default()
+        Self { backend: Backend::Memory(Arc::new(Mutex::new(HashMap::new()))) }
     }
 
-    /// Record a hit for (tenant, rule) if under `limit` hits inside
-    /// `window`; returns true when allowed. `limit == 0` means unlimited
-    /// (still counted, so the window data stays available for telemetry).
-    pub fn check_and_record(&self, tenant: &str, rule: &str, limit: usize, window: Duration) -> bool {
-        let now = Instant::now();
-        let cutoff = now.checked_sub(window).unwrap_or(now);
-        let mut map = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        // Opportunistic sweep so abandoned tenants don't grow the map forever.
-        if map.len() > 4096 {
-            map.retain(|_, ts| ts.iter().any(|t| *t > cutoff));
+    /// Connect and authenticate to Redis/Valkey, then verify it with PING
+    /// before Core begins accepting traffic.
+    pub async fn connect(redis_url: &str) -> Result<Self, String> {
+        let settings = RedisSettings::parse(redis_url)?;
+        let backend = Arc::new(RedisBackend::new(settings));
+        if !backend.ping().await {
+            return Err("Redis/Valkey did not pass its startup health check".into());
         }
-        let entry = map
-            .entry((tenant.to_string(), rule.to_string()))
-            .or_default();
-        entry.retain(|t| *t > cutoff);
-        if limit > 0 && entry.len() >= limit {
-            return false;
-        }
-        entry.push(now);
-        true
+        Ok(Self { backend: Backend::Redis(backend) })
     }
 
-    /// Current hit count inside the window (no recording).
-    pub fn count(&self, tenant: &str, rule: &str, window: Duration) -> usize {
-        let now = Instant::now();
-        let cutoff = now.checked_sub(window).unwrap_or(now);
-        let mut map = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        match map.get_mut(&(tenant.to_string(), rule.to_string())) {
-            Some(ts) => {
-                ts.retain(|t| *t > cutoff);
-                ts.len()
+    pub fn is_shared(&self) -> bool {
+        matches!(&self.backend, Backend::Redis(_))
+    }
+
+    /// Check and record a hit for (tenant, rule) if under the configured
+    /// limit. Redis checks and records atomically across all Core replicas.
+    pub async fn check_and_record(
+        &self, tenant: &str, rule: &str, limit: usize, window: Duration,
+    ) -> Result<bool, String> {
+        match &self.backend {
+            Backend::Memory(inner) => {
+                let now = Instant::now();
+                let cutoff = now.checked_sub(window).unwrap_or(now);
+                let mut map = inner.lock().unwrap_or_else(|p| p.into_inner());
+                if map.len() > 4096 { map.retain(|_, ts| ts.iter().any(|t| *t > cutoff)); }
+                let entry = map.entry((tenant.to_string(), rule.to_string())).or_default();
+                entry.retain(|t| *t > cutoff);
+                if limit > 0 && entry.len() >= limit { return Ok(false); }
+                entry.push(now);
+                Ok(true)
             }
-            None => 0,
+            Backend::Redis(redis) => redis.check_and_record(&Self::redis_key(tenant, rule), limit, window).await,
         }
+    }
+
+    /// Current hit count inside the window, intended for diagnostics/tests.
+    pub async fn count(&self, tenant: &str, rule: &str, window: Duration) -> Result<usize, String> {
+        match &self.backend {
+            Backend::Memory(inner) => {
+                let now = Instant::now();
+                let cutoff = now.checked_sub(window).unwrap_or(now);
+                let mut map = inner.lock().unwrap_or_else(|p| p.into_inner());
+                match map.get_mut(&(tenant.to_string(), rule.to_string())) {
+                    Some(ts) => { ts.retain(|t| *t > cutoff); Ok(ts.len()) }
+                    None => Ok(0),
+                }
+            }
+            Backend::Redis(redis) => redis.count(&Self::redis_key(tenant, rule), window).await,
+        }
+    }
+
+    /// Readiness check for the configured enforcement backend.
+    pub async fn health_check(&self) -> bool {
+        match &self.backend {
+            Backend::Memory(_) => true,
+            Backend::Redis(redis) => redis.ping().await,
+        }
+    }
+
+    fn redis_key(tenant: &str, rule: &str) -> String {
+        let mut hasher = Sha256::new();
+        hasher.update(tenant.as_bytes());
+        hasher.update([0]);
+        hasher.update(rule.as_bytes());
+        format!("plumber:state:v1:{}", hex::encode(hasher.finalize()))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
-    #[test]
-    fn enforces_limit_and_isolates_tenants() {
-        let s = StateStore::new();
-        let w = Duration::from_secs(60);
-        assert!(s.check_and_record("a", "r1", 2, w));
-        assert!(s.check_and_record("a", "r1", 2, w));
-        assert!(!s.check_and_record("a", "r1", 2, w));
-        assert!(s.check_and_record("b", "r1", 2, w), "other tenant unaffected");
-        assert!(s.check_and_record("a", "r2", 2, w), "other rule unaffected");
-        assert_eq!(s.count("a", "r1", w), 2);
+    #[tokio::test]
+    async fn enforces_limit_and_isolates_tenants() {
+        let store = StateStore::new();
+        let window = Duration::from_secs(60);
+        assert!(store.check_and_record("tenant-a", "rule-1", 2, window).await.unwrap());
+        assert!(store.check_and_record("tenant-a", "rule-1", 2, window).await.unwrap());
+        assert!(!store.check_and_record("tenant-a", "rule-1", 2, window).await.unwrap());
+        assert!(store.check_and_record("tenant-b", "rule-1", 2, window).await.unwrap());
+        assert!(store.check_and_record("tenant-a", "rule-2", 2, window).await.unwrap());
+        assert_eq!(store.count("tenant-a", "rule-1", window).await.unwrap(), 2);
     }
 
-    #[test]
-    fn window_expiry_allows_again() {
-        let s = StateStore::new();
-        let w = Duration::from_millis(30);
-        assert!(s.check_and_record("a", "r", 1, w));
-        assert!(!s.check_and_record("a", "r", 1, w));
-        std::thread::sleep(Duration::from_millis(40));
-        assert!(s.check_and_record("a", "r", 1, w));
+    #[tokio::test]
+    async fn window_expiry_allows_again() {
+        let store = StateStore::new();
+        let window = Duration::from_millis(30);
+        assert!(store.check_and_record("a", "r", 1, window).await.unwrap());
+        assert!(!store.check_and_record("a", "r", 1, window).await.unwrap());
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        assert!(store.check_and_record("a", "r", 1, window).await.unwrap());
     }
 
-    #[test]
-    fn concurrent_limit_exhaustion_is_exact() {
-        // 16 threads race for a limit of 5: exactly 5 may win, never more.
-        use std::sync::{Arc, Barrier};
-        let s = Arc::new(StateStore::new());
-        let barrier = Arc::new(Barrier::new(16));
-        let mut handles = Vec::new();
-        for _ in 0..16 {
-            let s = s.clone();
+    #[tokio::test]
+    async fn concurrent_limit_exhaustion_is_exact() {
+        let store = Arc::new(StateStore::new());
+        let barrier = Arc::new(tokio::sync::Barrier::new(32));
+        let mut tasks = Vec::new();
+        for _ in 0..32 {
+            let store = store.clone();
             let barrier = barrier.clone();
-            handles.push(std::thread::spawn(move || {
-                barrier.wait();
-                s.check_and_record("t", "r", 5, Duration::from_secs(60))
+            tasks.push(tokio::spawn(async move {
+                barrier.wait().await;
+                store.check_and_record("tenant", "rule", 5, Duration::from_secs(60)).await.unwrap()
             }));
         }
-        let allowed = handles
-            .into_iter()
-            .map(|h| h.join().unwrap())
-            .filter(|allowed| *allowed)
-            .count();
-        assert_eq!(allowed, 5, "limit must be enforced exactly under contention");
-        assert_eq!(s.count("t", "r", Duration::from_secs(60)), 5);
+        let mut accepted = 0;
+        for task in tasks { if task.await.unwrap() { accepted += 1; } }
+        assert_eq!(accepted, 5);
+        assert_eq!(store.count("tenant", "rule", Duration::from_secs(60)).await.unwrap(), 5);
+    }
+
+    #[tokio::test]
+    async fn unlimited_does_not_block() {
+        let store = StateStore::new();
+        let window = Duration::from_secs(60);
+        for _ in 0..100 {
+            assert!(store.check_and_record("tenant", "rule", 0, window).await.unwrap());
+        }
+        assert_eq!(store.count("tenant", "rule", window).await.unwrap(), 100);
     }
 
     #[test]
-    fn unlimited_does_not_block() {
-        let s = StateStore::new();
-        let w = Duration::from_secs(60);
-        for _ in 0..100 {
-            assert!(s.check_and_record("t", "r", 0, w));
+    fn redis_url_supports_tls_authentication_and_database() {
+        let settings = RedisSettings::parse("rediss://default:pass%40word@redis.example.test:6380/2").unwrap();
+        assert_eq!(settings.host, "redis.example.test");
+        assert_eq!(settings.port, 6380);
+        assert_eq!(settings.username.as_deref(), Some("default"));
+        assert_eq!(settings.password.as_deref(), Some("pass@word"));
+        assert_eq!(settings.database, 2);
+        assert!(settings.tls);
+    }
+
+    #[test]
+    fn redis_url_rejects_wrong_scheme_and_query() {
+        assert!(RedisSettings::parse("https://redis.example.test").is_err());
+        assert!(RedisSettings::parse("redis://redis.example.test/0?tls=1").is_err());
+    }
+
+    #[test]
+    fn redis_keys_do_not_expose_raw_identifiers() {
+        let key = StateStore::redis_key("tenant with spaces", "rule/with/slashes");
+        assert!(key.starts_with("plumber:state:v1:"));
+        assert!(!key.contains("tenant"));
+        assert!(!key.contains("spaces"));
+        assert!(!key.contains("rule"));
+    }
+
+    #[tokio::test]
+    async fn redis_coordination_is_shared_across_independent_stores() {
+        let redis_url = match std::env::var("PLUMBER_TEST_REDIS_URL") {
+            Ok(value) => value,
+            Err(_) => return,
+        };
+        let one = StateStore::connect(&redis_url).await.unwrap();
+        let two = StateStore::connect(&redis_url).await.unwrap();
+        let tenant = format!("integration-{}", uuid::Uuid::new_v4());
+        let barrier = Arc::new(tokio::sync::Barrier::new(24));
+        let mut tasks = Vec::new();
+        for index in 0..24 {
+            let store = if index % 2 == 0 { one.clone() } else { two.clone() };
+            let tenant = tenant.clone();
+            let barrier = barrier.clone();
+            tasks.push(tokio::spawn(async move {
+                barrier.wait().await;
+                store.check_and_record(&tenant, "shared-rule", 7, Duration::from_secs(60)).await.unwrap()
+            }));
         }
-        assert_eq!(s.count("t", "r", w), 100);
+        let mut accepted = 0;
+        for task in tasks { if task.await.unwrap() { accepted += 1; } }
+        assert_eq!(accepted, 7, "independent Core nodes must share one atomic rate limit");
+        assert_eq!(one.count(&tenant, "shared-rule", Duration::from_secs(60)).await.unwrap(), 7);
     }
 }

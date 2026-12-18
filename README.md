@@ -252,9 +252,10 @@ The recommended production topology is a separately deployed Rust Core data plan
 - Kubernetes: install the Helm chart in [deploy/kubernetes/helm](deploy/kubernetes/helm/) on EKS, GKE, AKS, or a private cluster.
 - Cloud containers: reference deployments for AWS ECS/Fargate, Google Cloud Run, and Azure Container Apps live in [deploy/cloud](deploy/cloud/).
 - Python-to-Core routing: set `PLUMBER_CORE_URL` to the private Core Service address in the Python application (for example, `http://plumber-plumber-core:8080` for the documented Helm release). Gemini and Ollama calls route through this endpoint; a behavior-level `model.base_url` overrides it.
+- Shared enforcement state: Redis/Valkey supports atomic global rate limits and per-rule stateful counters across Core replicas. Set `PLUMBER_REDIS_URL` and `PLUMBER_SHARED_STATE_REQUIRED=true`; `/readyz` checks that the shared backend is reachable.
 - Cloud-native configuration: environment variables override YAML settings. In production, Core requires an upstream URL, rejects unauthenticated admin mode, and requires HTTPS plus a node token for Cloud sync. `/livez` and `/readyz` are provided for orchestrator health probes.
 
-**Important scaling boundary:** global rate limits, per-rule stateful caps, and human-approval state are currently process-local. Run one Core replica when those features are enabled. Multiple replicas are appropriate only for stateless policies with the global rate limiter disabled and no human-approval/stateful-cap rules. A shared distributed state/approval backend is a prerequisite for horizontally scaling those features.
+**Remaining scaling boundary:** pending human approvals are still held in process memory. Keep one replica while `require-approval` rules are enabled. With Redis configured and shared state required, global rate limits and stateful rule counters can be enforced consistently across Core replicas. Audit buffers and local JSONL files remain node-local.
 
 See [deploy/README.md](deploy/README.md) for the full production deployment guide, provider examples, security model, and configuration reference.
 

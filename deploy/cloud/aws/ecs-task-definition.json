@@ -16,6 +16,7 @@
       ],
       "environment": [
         { "name": "PLUMBER_ENV", "value": "production" },
+        { "name": "PLUMBER_SHARED_STATE_REQUIRED", "value": "true" },
         { "name": "PLUMBER_UPSTREAM_URL", "value": "https://generativelanguage.googleapis.com" },
         { "name": "PLUMBER_NODE_ID", "value": "plumber-ecs" },
         { "name": "PLUMBER_FAIL_CLOSED", "value": "true" },
@@ -23,7 +24,8 @@
       ],
       "secrets": [
         { "name": "PLUMBER_ADMIN_TOKEN", "valueFrom": "arn:aws:secretsmanager:REGION:ACCOUNT_ID:secret:plumber/admin-token" },
-        { "name": "PLUMBER_CLOUD_NODE_TOKEN", "valueFrom": "arn:aws:secretsmanager:REGION:ACCOUNT_ID:secret:plumber/cloud-node-token" }
+        { "name": "PLUMBER_CLOUD_NODE_TOKEN", "valueFrom": "arn:aws:secretsmanager:REGION:ACCOUNT_ID:secret:plumber/cloud-node-token" },
+        { "name": "PLUMBER_REDIS_URL", "valueFrom": "arn:aws:secretsmanager:REGION:ACCOUNT_ID:secret:plumber/redis-url" }
       ],
       "healthCheck": {
         "command": ["CMD-SHELL", "curl --fail --silent http://127.0.0.1:8080/readyz || exit 1"],

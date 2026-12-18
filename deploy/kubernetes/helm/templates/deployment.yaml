@@ -1,6 +1,9 @@
 {{- if and .Values.config.cloudUrl (not .Values.secrets.cloudNodeTokenSecret.name) }}
 {{- fail "secrets.cloudNodeTokenSecret.name is required when config.cloudUrl is set" }}
 {{- end }}
+{{- if and .Values.sharedStateRequired (not .Values.secrets.redisUrlSecret.name) }}
+{{- fail "secrets.redisUrlSecret.name is required when sharedStateRequired is true" }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -51,6 +54,14 @@ spec:
           env:
             - name: PLUMBER_ENV
               value: production
+            - name: PLUMBER_SHARED_STATE_REQUIRED
+              value: "{{ .Values.sharedStateRequired }}"
+            - name: PLUMBER_REDIS_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.redisUrlSecret.name | default (printf "%s-redis" (include "plumber-core.fullname" .)) }}
+                  key: {{ .Values.secrets.redisUrlSecret.key }}
+                  optional: true
             - name: PLUMBER_NODE_ID
               valueFrom:
                 fieldRef:

@@ -1,7 +1,22 @@
 name: plumber
 
 services:
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--save", "60", "1000"]
+    volumes:
+      - plumber-redis:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
   core:
+    depends_on:
+      redis:
+        condition: service_healthy
     build:
       context: ../..
       dockerfile: Dockerfile
@@ -18,6 +33,8 @@ services:
       - "127.0.0.1:${PLUMBER_PORT:-8080}:8080"
     environment:
       PLUMBER_ENV: production
+      PLUMBER_SHARED_STATE_REQUIRED: "true"
+      PLUMBER_REDIS_URL: ${PLUMBER_REDIS_URL:-redis://redis:6379/0}
       PLUMBER_UPSTREAM_URL: ${PLUMBER_UPSTREAM_URL:?Set PLUMBER_UPSTREAM_URL in .env}
       PLUMBER_NODE_ID: ${PLUMBER_NODE_ID:-plumber-docker-1}
       PLUMBER_FAIL_CLOSED: ${PLUMBER_FAIL_CLOSED:-true}
@@ -39,3 +56,4 @@ services:
 
 volumes:
   plumber-audit:
+  plumber-redis:

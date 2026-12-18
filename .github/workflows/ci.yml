@@ -64,6 +64,16 @@ jobs:
   rust:
     name: Rust Core
     runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
     defaults:
       run:
         working-directory: plumber-rust
@@ -76,7 +86,9 @@ jobs:
         run: cargo fmt --all
       - name: Clippy
         run: cargo clippy --locked --all-targets --all-features
-      - name: Tests
+      - name: Tests (including shared Redis coordination)
+        env:
+          PLUMBER_TEST_REDIS_URL: redis://127.0.0.1:6379/0
         run: cargo test --locked --all-targets
       - name: Release build
         run: cargo build --locked --release
@@ -119,6 +131,8 @@ jobs:
           helm template plumber deploy/kubernetes/helm \
             --set config.upstreamUrl=https://generativelanguage.googleapis.com \
             --set config.cloudUrl=https://cloud.example.test \
+            --set sharedStateRequired=true \
+            --set secrets.redisUrlSecret.name=plumber-redis-url \
             --set secrets.cloudNodeTokenSecret.name=plumber-cloud-token
       - name: Build production Core image
         run: docker build --pull --tag plumber-core:ci .

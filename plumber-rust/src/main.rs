@@ -66,6 +66,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "listen": cfg.listen,
             "upstream_url": cfg.upstream_url,
             "fail_closed": cfg.fail_closed,
+            "shared_state_backend": if cfg.redis_url.is_some() { "redis" } else { "in-memory" },
+            "shared_state_required": cfg.shared_state_required,
             "rules": cfg.rules.len(),
         }))?;
         println!("{yaml}");
@@ -103,10 +105,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .pool_max_idle_per_host(256)
         .build()?;
 
+    if cfg.shared_state_required && cfg.redis_url.is_none() {
+        return Err(std::io::Error::other(
+            "shared state is required but PLUMBER_REDIS_URL is not configured",
+        ).into());
+    }
+    let store = match cfg.redis_url.as_deref() {
+        Some(redis_url) => state::StateStore::connect(redis_url)
+            .await
+            .map_err(std::io::Error::other)?,
+        None => state::StateStore::new(),
+    };
+
     let state = Arc::new(proxy::AppState {
         cfg: cfg.clone(),
         rules: rules.clone(),
-        store: state::StateStore::new(),
+        store,
         audit: audit.clone(),
         approvals: approvals.clone(),
         credentials: credentials.clone(),
@@ -134,7 +148,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app = axum::Router::new()
         .route("/healthz", axum::routing::get(|| async { axum::http::StatusCode::NO_CONTENT }))
         .route("/livez", axum::routing::get(|| async { axum::http::StatusCode::NO_CONTENT }))
-        .route("/readyz", axum::routing::get(|| async { axum::http::StatusCode::NO_CONTENT }))
+        .route("/readyz", axum::routing::get(readiness))
         .route("/admin/approvals", axum::routing::get(admin_list_approvals))
         .route(
             "/admin/approvals/{id}",
@@ -151,6 +165,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         rules = cfg.rules.len(),
         upstream = %cfg.upstream_url,
         fail_closed = cfg.fail_closed,
+        shared_state = if cfg.redis_url.is_some() { "redis" } else { "in-memory" },
         cloud = cfg.cloud_url.is_some(),
         "plumber-core listening"
     );
@@ -198,6 +213,19 @@ fn constant_time_compare(a: &[u8], b: &[u8]) -> bool {
 }
 
 type AdminResult<T> = Result<T, (axum::http::StatusCode, axum::Json<serde_json::Value>)>;
+
+/// Readiness includes dependencies that enforce policy. A failed shared-state
+/// backend must remove the node from service discovery rather than accepting
+/// traffic while distributed limits cannot be checked.
+async fn readiness(
+    axum::extract::State(state): axum::extract::State<Arc<proxy::AppState>>,
+) -> axum::http::StatusCode {
+    if state.store.health_check().await {
+        axum::http::StatusCode::NO_CONTENT
+    } else {
+        axum::http::StatusCode::SERVICE_UNAVAILABLE
+    }
+}
 
 /// Enforce the admin-API auth policy. Returns Ok when the caller may proceed.
 fn check_admin_auth(
