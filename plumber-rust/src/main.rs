@@ -13,6 +13,7 @@ mod metrics;
 mod proxy;
 mod schema;
 mod state;
+mod tenant_identity;
 
 use clap::Parser;
 use config::Config;
@@ -69,6 +70,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "fail_closed": cfg.fail_closed,
             "shared_state_backend": if cfg.redis_url.is_some() { "redis" } else { "in-memory" },
             "shared_state_required": cfg.shared_state_required,
+            "tenant_identity_required": cfg.tenant_identity_required,
+            "tenant_identity_max_skew_seconds": cfg.tenant_identity_max_skew_seconds,
             "rules": cfg.rules.len(),
         }))?;
         println!("{yaml}");

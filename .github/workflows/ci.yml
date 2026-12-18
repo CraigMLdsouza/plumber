@@ -128,14 +128,27 @@ jobs:
       - name: Lint and render Kubernetes chart
         run: |
           helm lint deploy/kubernetes/helm
-          helm template plumber deploy/kubernetes/helm \
+          rendered=$(helm template plumber deploy/kubernetes/helm \
             --set config.upstreamUrl=https://generativelanguage.googleapis.com \
             --set config.cloudUrl=https://cloud.example.test \
             --set sharedStateRequired=true \
+            --set tenantIdentityRequired=true \
+            --set config.tenantIdentityMaxSkewSeconds=60 \
+            --set config.tenantIdentityPublicKey=1111111111111111111111111111111111111111111111111111111111111111 \
             --set config.requireSignedPolicies=true \
             --set config.cloudPolicyPublicKey=1111111111111111111111111111111111111111111111111111111111111111 \
             --set secrets.redisUrlSecret.name=plumber-redis-url \
-            --set secrets.cloudNodeTokenSecret.name=plumber-cloud-token
+            --set secrets.cloudNodeTokenSecret.name=plumber-cloud-token)
+          echo "$rendered" | grep -q 'name: PLUMBER_TENANT_IDENTITY_PUBLIC_KEY'
+          echo "$rendered" | grep -q 'value: "1111111111111111111111111111111111111111111111111111111111111111"'
+          if helm template plumber deploy/kubernetes/helm --set tenantIdentityRequired=true >/dev/null 2>&1; then
+            echo "Helm chart accepted signed tenant identity without shared Redis"
+            exit 1
+          fi
+          if helm template plumber deploy/kubernetes/helm --set tenantIdentityRequired=true --set sharedStateRequired=true --set secrets.redisUrlSecret.name=plumber-redis >/dev/null 2>&1; then
+            echo "Helm chart accepted signed tenant identity without a pinned public key"
+            exit 1
+          fi
       - name: Build production Core image
         run: docker build --pull --tag plumber-core:ci .
       - name: Run hardened container and verify real upstream HTTP round trip

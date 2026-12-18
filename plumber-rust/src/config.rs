@@ -22,6 +22,9 @@ pub fn default_poll() -> u64 {
 pub fn default_hitl_ttl() -> u64 {
     300
 }
+pub fn default_tenant_identity_skew() -> u64 {
+    60
+}
 pub fn default_max_body() -> usize {
     1_048_576
 }
@@ -66,6 +69,17 @@ pub struct Config {
     /// multi-replica production fleets that depend on shared enforcement state.
     #[serde(default)]
     pub shared_state_required: bool,
+    /// Require Ed25519-signed tenant identity assertions instead of trusting
+    /// caller-supplied X-Tenant-ID or ?tenant= values.
+    #[serde(default)]
+    pub tenant_identity_required: bool,
+    /// Pinned Ed25519 public key (32-byte hex) used to verify signed tenant assertions.
+    /// The corresponding private signing key stays at the trusted ingress.
+    #[serde(default)]
+    pub tenant_identity_public_key: Option<String>,
+    /// Maximum age/future skew accepted for a signed tenant identity.
+    #[serde(default = "default_tenant_identity_skew")]
+    pub tenant_identity_max_skew_seconds: u64,
     #[serde(default = "default_poll")]
     pub cloud_poll_seconds: u64,
     /// Bearer token issued by Plumber Cloud for this node (sync agent).
@@ -118,6 +132,9 @@ impl Default for Config {
             require_signed_policies: false,
             redis_url: None,
             shared_state_required: false,
+            tenant_identity_required: false,
+            tenant_identity_public_key: None,
+            tenant_identity_max_skew_seconds: default_tenant_identity_skew(),
             cloud_poll_seconds: default_poll(),
             cloud_node_token: None,
             cloud_client_cert_pem: None,
@@ -276,8 +293,8 @@ where
 impl Config {
     pub fn load(path: &Path) -> Result<Config, Box<dyn std::error::Error>> {
         let text = std::fs::read_to_string(path)?;
+        // Validate after environment overrides so orchestrators can inject secrets.
         let cfg: Config = serde_yaml::from_str(&text)?;
-        cfg.validate()?;
         Ok(cfg)
     }
 
@@ -330,6 +347,15 @@ impl Config {
         if let Some(value) = parse_environment_value::<bool>(vars, "PLUMBER_SHARED_STATE_REQUIRED")? {
             self.shared_state_required = value;
         }
+        if let Some(value) = parse_environment_value::<bool>(vars, "PLUMBER_TENANT_IDENTITY_REQUIRED")? {
+            self.tenant_identity_required = value;
+        }
+        if let Some(value) = vars.get("PLUMBER_TENANT_IDENTITY_PUBLIC_KEY") {
+            self.tenant_identity_public_key = non_empty_environment_value(value);
+        }
+        if let Some(value) = parse_environment_value::<u64>(vars, "PLUMBER_TENANT_IDENTITY_MAX_SKEW_SECONDS")? {
+            self.tenant_identity_max_skew_seconds = value;
+        }
         if let Some(value) = parse_environment_value::<u64>(vars, "PLUMBER_CLOUD_POLL_SECONDS")? {
             self.cloud_poll_seconds = value;
         }
@@ -370,6 +396,14 @@ impl Config {
             if self.shared_state_required && self.redis_url.is_none() {
                 return Err("PLUMBER_REDIS_URL is required when PLUMBER_SHARED_STATE_REQUIRED=true".into());
             }
+            if self.tenant_identity_required {
+                if self.tenant_identity_public_key.is_none() {
+                    return Err("PLUMBER_TENANT_IDENTITY_PUBLIC_KEY is required when signed tenant identity is enabled".into());
+                }
+                if self.redis_url.is_none() || !self.shared_state_required {
+                    return Err("signed tenant identity in production requires Redis and PLUMBER_SHARED_STATE_REQUIRED=true for fleet-wide replay protection".into());
+                }
+            }
             if self.upstream_url.trim().is_empty() {
                 return Err("PLUMBER_UPSTREAM_URL is required in production".into());
             }
@@ -402,6 +436,19 @@ impl Config {
         }
         if self.max_body_bytes == 0 {
             return Err("max_body_bytes must be > 0".into());
+        }
+        if self.tenant_identity_required && self.tenant_identity_public_key.is_none() {
+            return Err("PLUMBER_TENANT_IDENTITY_PUBLIC_KEY is required when signed tenant identity is enabled".into());
+        }
+        if let Some(public_key) = &self.tenant_identity_public_key {
+            let decoded = hex::decode(public_key)
+                .map_err(|_| "PLUMBER_TENANT_IDENTITY_PUBLIC_KEY must be a 32-byte hex Ed25519 public key")?;
+            if decoded.len() != 32 {
+                return Err("PLUMBER_TENANT_IDENTITY_PUBLIC_KEY must be a 32-byte hex Ed25519 public key".into());
+            }
+        }
+        if self.tenant_identity_max_skew_seconds == 0 || self.tenant_identity_max_skew_seconds > 600 {
+            return Err("tenant_identity_max_skew_seconds must be between 1 and 600".into());
         }
         if let Some(public_key) = &self.cloud_policy_public_key {
             let bytes = hex::decode(public_key)
@@ -632,6 +679,54 @@ mod tests {
         cfg.validate().unwrap();
         assert!(cfg.require_signed_policies);
         assert_eq!(cfg.cloud_policy_public_key.as_deref(), Some("2222222222222222222222222222222222222222222222222222222222222222"));
+    }
+
+
+    #[test]
+    fn tenant_identity_requires_a_valid_pinned_public_key() {
+        let mut cfg = Config::default();
+        cfg.tenant_identity_required = true;
+        assert!(cfg.validate().unwrap_err().to_string().contains("PLUMBER_TENANT_IDENTITY_PUBLIC_KEY"));
+
+        cfg.tenant_identity_public_key = Some("abcd".into());
+        assert!(cfg.validate().unwrap_err().to_string().contains("32-byte hex"));
+
+        cfg.tenant_identity_public_key = Some("11".repeat(32));
+        assert!(cfg.validate().is_ok());
+    }
+
+    #[test]
+    fn production_tenant_identity_requires_shared_redis() {
+        let mut cfg = Config::default();
+        cfg.tenant_identity_required = true;
+        cfg.tenant_identity_public_key = Some("11".repeat(32));
+        let vars = HashMap::from([
+            ("PLUMBER_ENV".to_string(), "production".to_string()),
+            ("PLUMBER_UPSTREAM_URL".to_string(), "https://api.example.test".to_string()),
+        ]);
+        assert!(cfg.apply_environment_map(&vars).unwrap_err().contains("requires Redis"));
+
+        let vars = HashMap::from([
+            ("PLUMBER_ENV".to_string(), "production".to_string()),
+            ("PLUMBER_UPSTREAM_URL".to_string(), "https://api.example.test".to_string()),
+            ("PLUMBER_REDIS_URL".to_string(), "rediss://redis.example.test".to_string()),
+            ("PLUMBER_SHARED_STATE_REQUIRED".to_string(), "true".to_string()),
+        ]);
+        cfg.apply_environment_map(&vars).unwrap();
+    }
+
+    #[test]
+    fn tenant_identity_environment_overrides_are_typed() {
+        let mut cfg = Config::default();
+        let vars = HashMap::from([
+            ("PLUMBER_TENANT_IDENTITY_REQUIRED".to_string(), "true".to_string()),
+            ("PLUMBER_TENANT_IDENTITY_PUBLIC_KEY".to_string(), "22".repeat(32)),
+            ("PLUMBER_TENANT_IDENTITY_MAX_SKEW_SECONDS".to_string(), "90".to_string()),
+        ]);
+        cfg.apply_environment_map(&vars).unwrap();
+        cfg.validate().unwrap();
+        assert!(cfg.tenant_identity_required);
+        assert_eq!(cfg.tenant_identity_max_skew_seconds, 90);
     }
 
     #[test]

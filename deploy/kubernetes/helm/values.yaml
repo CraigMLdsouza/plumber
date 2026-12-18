@@ -1,6 +1,7 @@
 replicaCount: 1
 # Set true when the deployment must use a shared Redis/Valkey backend.
 sharedStateRequired: false
+tenantIdentityRequired: false
 strategy:
   type: Recreate
 
@@ -24,6 +25,8 @@ config:
   maxBodyBytes: 1048576
   cloudUrl: ""
   cloudPollSeconds: 15
+  tenantIdentityMaxSkewSeconds: 60
+  tenantIdentityPublicKey: ""
   requireSignedPolicies: false
   cloudPolicyPublicKey: ""
   hitlTtlSeconds: 300

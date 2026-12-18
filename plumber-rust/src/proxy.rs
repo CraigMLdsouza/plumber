@@ -20,6 +20,7 @@ use crate::hitl::{ApprovalRegistry, Decision};
 use crate::mcp;
 use crate::metrics::Metrics;
 use crate::state::StateStore;
+use crate::tenant_identity::{self, TenantIdentityError};
 use axum::{
     body::Body,
     extract::{Request, State},
@@ -98,6 +99,37 @@ fn extract_tenant(headers: &HeaderMap, uri: &axum::http::Uri) -> String {
     "default".into()
 }
 
+/// Remove the legacy tenant query parameter in signed-identity mode. This
+/// prevents an untrusted caller-supplied tenant hint from reaching upstream
+/// applications that may still interpret it.
+fn strip_tenant_query(uri: &axum::http::Uri) -> axum::http::Uri {
+    let Some(query) = uri.query() else {
+        return uri.clone();
+    };
+    let remaining: Vec<&str> = query
+        .split('&')
+        .filter(|part| {
+            let key = part.split('=').next().unwrap_or_default();
+            let decoded = url::form_urlencoded::parse(format!("{key}=").as_bytes())
+                .next()
+                .map(|(name, _)| name.into_owned());
+            decoded.as_deref() != Some("tenant")
+        })
+        .collect();
+    let path_and_query = if remaining.is_empty() {
+        uri.path().to_string()
+    } else {
+        format!("{}?{}", uri.path(), remaining.join("&"))
+    };
+    let mut parts = uri.clone().into_parts();
+    if let Ok(value) = path_and_query.parse::<axum::http::uri::PathAndQuery>() {
+        parts.path_and_query = Some(value);
+        axum::http::Uri::from_parts(parts).unwrap_or_else(|_| uri.clone())
+    } else {
+        uri.clone()
+    }
+}
+
 fn audit_event(
     state: &AppState,
     tenant: &str,
@@ -139,7 +171,37 @@ pub async fn handle_proxy(State(state): State<Arc<AppState>>, req: Request) -> R
     let uri = req.uri().clone();
     let path = uri.path().to_string();
     let headers = req.headers().clone();
-    let tenant = extract_tenant(&headers, &uri);
+    let tenant = if state.cfg.tenant_identity_required {
+        let secret = state.cfg.tenant_identity_public_key.as_deref().unwrap_or_default();
+        match tenant_identity::authenticate(
+            &headers,
+            secret,
+            state.cfg.tenant_identity_max_skew_seconds,
+            &state.store,
+        ).await {
+            Ok(tenant) => tenant,
+            Err(TenantIdentityError::Unauthorized | TenantIdentityError::Replay) => {
+                return track_response(&state, json_response(
+                    StatusCode::UNAUTHORIZED,
+                    r#"{"error":"tenant_identity_invalid"}"#,
+                ));
+            }
+            Err(TenantIdentityError::BackendUnavailable) => {
+                tracing::error!("tenant identity replay-protection backend unavailable");
+                return track_response(&state, json_response(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    r#"{"error":"tenant_identity_backend_unavailable"}"#,
+                ));
+            }
+        }
+    } else {
+        extract_tenant(&headers, &uri)
+    };
+    let uri = if state.cfg.tenant_identity_required {
+        strip_tenant_query(&uri)
+    } else {
+        uri
+    };
     state.credentials.observe(&headers);
 
     // Fault isolation: cap body size before buffering (PRD §4.1).
@@ -406,6 +468,14 @@ async fn forward(
         "host", "content-length", "connection", "keep-alive", "proxy-authenticate",
         "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade",
     ];
+    const TENANT_IDENTITY_HEADERS: &[&str] = &[
+        "x-tenant-id",
+        "x-plumber-tenant-id",
+        "x-plumber-tenant-timestamp",
+        "x-plumber-tenant-nonce",
+        "x-plumber-tenant-signature",
+        "x-plumber-authenticated-tenant",
+    ];
     // RFC 7230 §6.1: headers *named by* the Connection header are hop-by-hop
     // as well and must not be forwarded.
     let mut connection_tokens: Vec<String> = Vec::new();
@@ -418,12 +488,18 @@ async fn forward(
     }
     for (k, v) in headers.iter() {
         let name = k.as_str().to_ascii_lowercase();
-        if HOP_BY_HOP.iter().any(|h| *h == name) || connection_tokens.iter().any(|t| *t == name) {
+        if HOP_BY_HOP.iter().any(|h| *h == name)
+            || connection_tokens.iter().any(|t| *t == name)
+            || (state.cfg.tenant_identity_required && TENANT_IDENTITY_HEADERS.contains(&name.as_str()))
+        {
             continue;
         }
         builder = builder.header(k, v);
     }
     builder = builder.header("x-plumber-request-id", request_id);
+    if state.cfg.tenant_identity_required {
+        builder = builder.header("x-plumber-authenticated-tenant", tenant);
+    }
     let resp = builder.body(body.to_vec()).send().await;
     match resp {
         Ok(up) => {
