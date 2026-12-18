@@ -2,6 +2,8 @@
 
 **Deterministic governance for AI agent workflows.**
 
+**Production status:** see [the production-readiness roadmap and verified acceptance boundaries](docs/PRODUCTION_READINESS.md) for the current state of Docker/cloud deployment, distributed enforcement, security, observability, and release validation.
+
 Plumber is a Vaiibu product: a contract and policy enforcement layer for AI-powered systems. It treats model output as untrusted, validates data at system boundaries, and provides an out-of-process Rust proxy for governing HTTP and MCP tool traffic.
 
 The product has two coordinated components:
