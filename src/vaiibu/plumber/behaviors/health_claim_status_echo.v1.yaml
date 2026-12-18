@@ -1,0 +1,27 @@
+# Example behavior that reuses the health-insurance claims input contract.
+# This only mirrors an already-recorded claim status; it is not adjudication.
+
+name: health_claim_status_echo.v1
+contract: health_insurance_claims.v1
+
+model:
+  provider: ollama
+  name: phi3:mini
+  temperature: 0.0
+
+output:
+  schema:
+    recorded_status:
+      type: enum
+      values: [approved, rejected]
+    scope_note: string
+
+deterministic:
+  enabled: true
+  input_field: claim_status
+  output_field: recorded_status
+  keyword_rules:
+    approved: ["Approved"]
+    rejected: ["Rejected"]
+  defaults:
+    scope_note: "Mirrors the dataset's existing claim status; does not determine eligibility or coverage."
