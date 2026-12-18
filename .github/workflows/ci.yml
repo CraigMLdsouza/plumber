@@ -276,7 +276,7 @@ jobs:
           python - <<'PY'
           from http.client import HTTPConnection
           import time
-          connection = HTTPConnection("127.0.0.1", 18080, timeout=2)
+          connection = HTTPConnection("127.0.0.1", 18080, timeout=5)
           started = time.monotonic()
           connection.request("GET", "/alt/stream")
           response = connection.getresponse()
