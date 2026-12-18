@@ -47,6 +47,8 @@ def _contract_source():
         injury: {type: integer, coerce: true, minimum: 0}
         property: {type: integer, coerce: true, minimum: 0}
         vehicle: {type: integer, coerce: true, minimum: 0}
+        premium: {type: float, coerce: true, minimum: 0}
+        approved: {type: boolean, coerce: true}
         incident_location: string
       validation:
         sum_equals:
@@ -84,6 +86,8 @@ def _sample_input():
         "injury": "10",
         "property": "20",
         "vehicle": "30",
+        "premium": "123.45",
+        "approved": "yes",
         "incident_location": "private claimant address",
         "historical_label": "Y",
         "empty_export_column": "",
@@ -103,7 +107,7 @@ def test_input_boundary_supports_csv_coercion_missing_values_and_explicit_ignore
     assert trace["input_handling"] == {
         "ignored_fields": ["empty_export_column", "historical_label"],
         "missing_fields": ["collision_type"],
-        "coerced_fields": ["injury", "property", "total", "vehicle", "vehicle_count"],
+        "coerced_fields": ["approved", "injury", "premium", "property", "total", "vehicle", "vehicle_count"],
         "prompt_fields": None,
     }
     # Contract validation must not echo claim addresses or other raw input values.
@@ -243,3 +247,22 @@ def test_insurance_contract_preserves_string_enums_after_yaml_loading():
     assert "95" in schema["auto_model"]["values"]
     assert 93 not in schema["auto_model"]["values"]
     assert 95 not in schema["auto_model"]["values"]
+
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("premium", "NaN", "not a finite number"),
+        ("approved", "sometimes", "not a recognized boolean literal"),
+    ],
+)
+def test_unsafe_float_and_boolean_coercions_are_rejected(
+    tmp_path, monkeypatch, field, value, message
+):
+    name = _write_behavior(tmp_path, monkeypatch, "input_boundary_contract_test", _contract_source())
+    payload = _sample_input()
+    payload[field] = value
+
+    with pytest.raises(InputContractError, match=re.escape(message)):
+        run_behavior(name, payload)
