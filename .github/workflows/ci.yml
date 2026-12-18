@@ -183,6 +183,9 @@ jobs:
             -H 'content-type: application/json' -d '{"smoke":true}')
           echo "$response" | grep -q '"upstream": "mock"'
           echo "$response" | grep -q '"/round-trip"'
+          metrics=$(curl --fail --silent http://127.0.0.1:18080/metrics)
+          echo "$metrics" | grep -q 'plumber_http_requests_total 1'
+          echo "$metrics" | grep -q 'plumber_http_active_requests 0'
       - name: Container logs on failure
         if: failure()
         run: docker logs plumber-core-ci || true
