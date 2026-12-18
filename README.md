@@ -257,7 +257,7 @@ The recommended production topology is a separately deployed Rust Core data plan
 - Prometheus: Core exports low-cardinality request counts, response classes, active requests and latency buckets at `/metrics`. Keep the scrape endpoint on the private service network.
 - Cloud-native configuration: environment variables override YAML settings. In production, Core requires an upstream URL, rejects unauthenticated admin mode, and requires HTTPS plus a node token for Cloud sync. `/livez` and `/readyz` are provided for orchestrator health probes.
 
-**Remaining scaling boundary:** pending human approvals are still held in process memory. Keep one replica while `require-approval` rules are enabled. With Redis configured and shared state required, global rate limits and stateful rule counters can be enforced consistently across Core replicas. Audit buffers and local JSONL files remain node-local.
+**Remaining scaling boundary:** with Redis configured, global rate limits, stateful rule counters, pending approval metadata and decisions are shared across Core replicas. Approval records contain metadata and an invocation hash only; prompts, tool arguments and request bodies are not persisted. A Core restart still interrupts its active HTTP request, and Plumber never automatically replays a potentially side-effecting invocation. Audit buffers and local JSONL files remain node-local.
 
 See [deploy/README.md](deploy/README.md) for the full production deployment guide, provider examples, security model, and configuration reference.
 

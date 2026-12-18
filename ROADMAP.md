@@ -2,7 +2,7 @@
 
 This is the working delivery checklist for hardening Plumber Core and Plumber Cloud for real production teams. Keep this file current as milestones are completed. A checklist item is **Done** only when its acceptance test is implemented and passing; manifest examples alone do not count as a provider deployment.
 
-Last updated: 2026-12-19 (Core-side Ed25519 verification and basic Prometheus metrics added)
+Last updated: 2026-12-19 (shared approvals added)
 
 ## Architecture direction
 
@@ -24,13 +24,14 @@ Goal: run multiple Core replicas without changing enforcement semantics.
 - [x] Make `/readyz` test the shared-state backend so unhealthy nodes leave service.
 - [x] Add an independent-store concurrency integration test and Redis service to CI.
 - [x] Add Docker Compose, Helm, ECS, Cloud Run and Azure Container Apps Redis configuration examples.
-- [ ] Persist approval requests and decisions in PostgreSQL (or a clearly defined shared approval store).
-- [ ] Deliver approval decisions to the Core instance holding the request (durable polling or pub/sub); make decisions idempotent and tenant-bound.
-- [ ] Add approval recovery after Core restart and expiration/replay tests.
+- [x] Persist metadata-only approval requests and decisions in shared Redis/Valkey with per-approval TTL; never persist tool arguments or request payloads.
+- [x] Deliver reviewer decisions across Core replicas using atomic state transitions and bounded polling; expose a fleet-wide pending approval list.
+- [x] Add cross-registry Redis concurrency/integration tests and expiry behavior; interrupted HTTP requests are never automatically replayed after a Core restart.
+- [ ] Add explicit restart/orphaned-approval reconciliation tests and operational alerts for pending records whose originating request was interrupted.
 - [ ] Define Redis outage/recovery behavior under active load and add failover tests.
 - [ ] Define request idempotency/correlation semantics for retried proxied operations.
 
-Current boundary: rate limits and stateful rule counters are shared only when Redis is configured. Human-approval entries/waiters remain process-local; keep one replica while `require-approval` rules are active. Audit buffers/files also remain node-local. The initial adapter targets a standalone Redis/Valkey primary endpoint; Redis Cluster redirection/Sentinel discovery and custom private CA roots are not supported yet.
+Current boundary: rate limits, stateful rule counters, approval metadata and decisions are shared when Redis is configured. In-flight request waiters live in their originating Core process; if that process restarts, the HTTP request is interrupted and is never replayed. Approval metadata expires by TTL. Audit buffers/files remain node-local. The initial adapter targets a standalone Redis/Valkey primary endpoint; Redis Cluster redirection/Sentinel discovery and custom private CA roots are not supported yet.
 
 ## Milestone 2 — Security and policy integrity
 

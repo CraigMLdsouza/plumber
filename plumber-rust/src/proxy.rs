@@ -210,7 +210,17 @@ async fn evaluate_rules(
         if rule.action == RuleAction::RequireApproval {
             let tool = tool_call.map(|(n, _)| n.clone()).unwrap_or_default();
             let pending_args = tool_call.as_ref().map(|(_, args)| args);
-            let (pending, rx) = state.approvals.register(tenant, &tool, &rule.name, pending_args);
+            let (pending, rx) = match state.approvals.register(tenant, &tool, &rule.name, pending_args).await {
+                Ok(registered) => registered,
+                Err(error) => {
+                    tracing::error!(%error, rule = %rule.name, "could not register human approval");
+                    audit_event(state, tenant, request_id, path, "POST",
+                        &tool_call.map(|(n, _)| n.clone()), "approval-state-error",
+                        vec![rule.name.clone()], vec!["approval state unavailable".into()], started);
+                    return Some(json_response(StatusCode::SERVICE_UNAVAILABLE,
+                        r#"{"error":"approval_state_unavailable"}"#));
+                }
+            };
             if let Some(hook) = &state.cfg.hitl_webhook_url {
                 let payload = serde_json::json!({
                     "event": "approval.requested",
@@ -226,10 +236,18 @@ async fn evaluate_rules(
             }
             audit_event(state, tenant, request_id, path, "POST", &tool_call.map(|(n, _)| n.clone()),
                 "require-approval", vec![rule.name.clone()], vec![format!("pending {}", pending.id)], started);
-            let decision = match tokio::time::timeout(state.approvals.ttl(), rx).await {
-                Ok(Ok(Decision::Approved)) => Some(true),
-                Ok(Ok(Decision::Denied)) => Some(false),
-                _ => None, // timeout or dropped sender → deny (fail-closed)
+            let decision = match state.approvals.wait_for_decision(&pending.id, rx).await {
+                Ok(Some(Decision::Approved)) => Some(true),
+                Ok(Some(Decision::Denied)) => Some(false),
+                Ok(None) => None,
+                Err(error) => {
+                    tracing::error!(%error, approval_id = %pending.id, "shared approval state unavailable");
+                    audit_event(state, tenant, request_id, path, "POST",
+                        &tool_call.map(|(n, _)| n.clone()), "approval-state-error",
+                        vec![rule.name.clone()], vec!["approval state unavailable".into()], started);
+                    return Some(json_response(StatusCode::SERVICE_UNAVAILABLE,
+                        r#"{"error":"approval_state_unavailable"}"#));
+                }
             };
             match decision {
                 Some(true) => {

@@ -316,7 +316,9 @@ pub fn spawn_sync_agent(
                             } else {
                                 crate::hitl::Decision::Denied
                             };
-                            approvals.decide(&d.id, decision);
+                            if let Err(error) = approvals.decide(&d.id, decision).await {
+                                tracing::warn!(%error, approval_id = %d.id, "could not apply remote approval decision");
+                            }
                         }
                     }
                 }
