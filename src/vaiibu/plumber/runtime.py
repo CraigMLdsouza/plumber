@@ -386,9 +386,11 @@ VALID_INPUT_VALIDATION_RULES = {"sum_equals", "date_order"}
 
 def _validate_input_config(input_cfg: dict, schema: dict | None = None) -> None:
     """Validate opt-in input boundary policies before execution."""
-    schema = schema if schema is not None else input_cfg.get("schema", {})
     if not isinstance(input_cfg, dict):
         raise BehaviorDefinitionError("'input' must be a mapping")
+    schema = schema if schema is not None else input_cfg.get("schema", {})
+    if not isinstance(schema, dict):
+        raise BehaviorDefinitionError("input.schema must be a mapping")
 
     allowed = {"schema", "extra_fields", "ignore_fields", "validation"}
     unknown = set(input_cfg) - allowed
@@ -716,7 +718,10 @@ def prepare_input(input_data: dict, input_config: dict) -> tuple[dict, dict]:
             continue
 
         markers = spec.get("missing_values", [])
-        if any(prepared[field] == marker for marker in markers):
+        if any(
+            type(prepared[field]) is type(marker) and prepared[field] == marker
+            for marker in markers
+        ):
             if not _is_optional(spec):
                 raise InputContractError(
                     f"Input field '{field}' matched a missing-value marker but is not optional"
