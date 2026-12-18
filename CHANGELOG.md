@@ -6,6 +6,7 @@ All notable changes to Plumber are recorded here.
 
 ### Added
 - Fixed, operator-configured multi-upstream routing in Plumber Core. Route by path prefix to different model providers, MCP HTTP services, or internal APIs from one Core deployment.
+- Native macOS Apple Silicon (aarch64) Core release binary and Python launcher platform detection.
 - Longest-prefix matching, path-segment boundary matching, optional prefix stripping, query-string preservation, and a default fallback upstream.
 - `PLUMBER_UPSTREAM_ROUTES` JSON environment configuration, plus Helm values and Docker Compose, AWS ECS, Google Cloud Run, and Azure Container Apps examples.
 - Ed25519 policy signing and verification with the offline `plumber-policy` CLI, key IDs, and overlapping trusted-key rotation.
