@@ -337,6 +337,9 @@ impl Config {
             );
         }
         if production {
+            if self.upstream_url.trim().is_empty() {
+                return Err("PLUMBER_UPSTREAM_URL is required in production".into());
+            }
             if let Some(url) = &self.cloud_url {
                 if !url.to_ascii_lowercase().starts_with("https://") {
                     return Err("PLUMBER_CLOUD_URL must use HTTPS in production".into());
@@ -509,10 +512,20 @@ mod tests {
     }
 
     #[test]
+    fn production_requires_an_upstream_url() {
+        let mut cfg = Config::default();
+        let vars = HashMap::from([
+            ("PLUMBER_ENV".to_string(), "production".to_string()),
+        ]);
+        assert!(cfg.apply_environment_map(&vars).unwrap_err().contains("PLUMBER_UPSTREAM_URL"));
+    }
+
+    #[test]
     fn production_rejects_unauthenticated_admin_and_insecure_cloud() {
         let mut cfg = Config::default();
         let open_admin = HashMap::from([
             ("PLUMBER_ENV".to_string(), "production".to_string()),
+            ("PLUMBER_UPSTREAM_URL".to_string(), "https://api.example.test".to_string()),
             ("PLUMBER_ADMIN_ALLOW_UNAUTHENTICATED".to_string(), "true".to_string()),
         ]);
         assert!(cfg.apply_environment_map(&open_admin).unwrap_err().contains("cannot be enabled"));
@@ -520,6 +533,7 @@ mod tests {
         let mut cfg = Config::default();
         let insecure_cloud = HashMap::from([
             ("PLUMBER_ENV".to_string(), "production".to_string()),
+            ("PLUMBER_UPSTREAM_URL".to_string(), "https://api.example.test".to_string()),
             ("PLUMBER_CLOUD_URL".to_string(), "http://cloud.example.test".to_string()),
             ("PLUMBER_CLOUD_NODE_TOKEN".to_string(), "token".to_string()),
         ]);

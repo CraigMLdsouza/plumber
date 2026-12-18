@@ -95,7 +95,8 @@ For non-Python clients, point the provider base URL or MCP server URL at the Cor
 
 - Terminate external TLS at an approved ingress/load balancer; keep Core on a private network.
 - Overwrite caller-supplied tenant identity at a trusted authentication boundary. X-Tenant-ID and tenant= are not authentication.
-- Use PLUMBER_ADMIN_TOKEN from a secret manager. Unauthenticated admin mode is rejected when PLUMBER_ENV=production.
+- Set PLUMBER_ENV=production. Core refuses to start without PLUMBER_UPSTREAM_URL, rejects unauthenticated admin mode, and requires HTTPS plus a node token when Cloud sync is configured.
+- Use PLUMBER_ADMIN_TOKEN from a secret manager.
 - When Cloud sync is enabled in production, use HTTPS and a node token. mTLS is available through certificate/key/CA file settings.
 - Set resource requests/limits and configure startup, liveness, and readiness probes.
 - Keep audit files on durable storage or send metadata-only telemetry to an approved destination. Define retention and rotation.
