@@ -1,5 +1,6 @@
 """Regression tests for runtime-only behavior blocks."""
 
+import re
 from textwrap import dedent
 
 import pytest
@@ -139,5 +140,5 @@ def test_linter_rejects_invalid_runtime_feature_references(
 ):
     name = _write_behavior(tmp_path, monkeypatch, name, source)
 
-    with pytest.raises(BehaviorDefinitionError, match=expected_message.replace("'", ".*")):
+    with pytest.raises(BehaviorDefinitionError, match=re.escape(expected_message)):
         lint_behavior(name)
