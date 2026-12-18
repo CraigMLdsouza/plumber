@@ -276,7 +276,12 @@ impl Rule {
             return false;
         }
         if let Some(prefix) = &self.path_prefix {
-            if !path.starts_with(prefix.as_str()) {
+            let prefix = prefix.trim_end_matches('/');
+            let matches = prefix.is_empty()
+                || prefix == "/"
+                || path == prefix
+                || path.strip_prefix(prefix).is_some_and(|remaining| remaining.starts_with('/'));
+            if !matches {
                 return false;
             }
         }
@@ -619,6 +624,15 @@ mod tests {
             max_requests: None,
             window_seconds: 60,
         }
+    }
+
+    #[test]
+    fn rule_path_prefix_matches_complete_segments_only() {
+        let mut r = rule("api");
+        r.path_prefix = Some("/api/".into());
+        assert!(r.matches("/api", None));
+        assert!(r.matches("/api/v1/chat", None));
+        assert!(!r.matches("/apix/v1/chat", None));
     }
 
     #[test]
