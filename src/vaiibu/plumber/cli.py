@@ -6,7 +6,7 @@ import json
 import subprocess
 import sys
 
-from . import BEHAVIORS, run_behavior, lint_behavior
+from . import BEHAVIORS, CONTRACTS, run_behavior, lint_behavior, lint_contract, validate_contract
 from .core import CoreBinaryError, ensure_core_binary, run_core
 from .runtime import (
     diff_behaviors,
@@ -40,6 +40,18 @@ def build_parser() -> argparse.ArgumentParser:
     diff.add_argument("right")
 
     sub.add_parser("list", help="List bundled behavior names.")
+
+    contract = sub.add_parser("contract", help="Inspect and validate reusable input contracts.")
+    contract_actions = contract.add_subparsers(dest="contract_action", required=True)
+    contract_actions.add_parser("list", help="List bundled reusable contracts.")
+    contract_lint = contract_actions.add_parser("lint", help="Lint one reusable contract without running a model.")
+    contract_lint.add_argument("name")
+    contract_validate = contract_actions.add_parser(
+        "validate", help="Validate one JSON record against a reusable contract without running a model."
+    )
+    contract_validate.add_argument("name")
+    contract_validate.add_argument("--input", "-i", required=True, help="JSON object or @path to a JSON file.")
+
     sub.add_parser("install-core", help="Download and verify the matching Plumber Core binary.")
 
     core = sub.add_parser(
@@ -92,6 +104,23 @@ def main(argv: list[str] | None = None) -> int:
             for behavior in BEHAVIORS:
                 print(behavior)
             return 0
+        if args.command == "contract":
+            if args.contract_action == "list":
+                for contract_name in CONTRACTS:
+                    print(contract_name)
+                return 0
+            if args.contract_action == "lint":
+                lint_contract(args.name)
+                return 0
+            if args.contract_action == "validate":
+                _, handling = validate_contract(args.name, _read_json_argument(args.input))
+                print(json.dumps({
+                    "valid": True,
+                    "contract": args.name,
+                    "handling": handling,
+                    "model_called": False,
+                }, indent=2, ensure_ascii=False))
+                return 0
         if args.command == "lint":
             lint_behavior(args.behavior)
             return 0

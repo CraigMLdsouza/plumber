@@ -52,7 +52,7 @@ include = ["vaiibu.plumber*"]
 namespaces = true
 
 [tool.setuptools.package-data]
-"vaiibu.plumber" = ["behaviors/*.yaml", "configs/*.yaml"]
+"vaiibu.plumber" = ["behaviors/*.yaml", "contracts/*.yaml", "configs/*.yaml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

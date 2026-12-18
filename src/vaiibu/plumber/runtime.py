@@ -198,48 +198,131 @@ def _write_failure_log(name: str, model_cfg: dict, err: Exception, raw: str | No
             fh.write(record)
 
 
-def load_behavior_raw(name: str) -> dict:
-    """Load behavior YAML with absolutely minimal validation.
-    This version only rejects:
-    - bad filenames (path traversal)
-    - YAML parse errors
-    - non-mapping root
-    - missing top-level required sections
-    It intentionally does NOT validate config details, so that lint_behavior()
-    can aggregate ALL errors and report them to the user at once.
-
-    Runtime code uses load_behavior_strict() instead.
-    """
-    # name is treated literally as the filename stem, supporting e.g. "summarize_ticket.v2".
-    # Reject path separators / traversal so a behavior name can never escape behaviors/.
-    if not name or "/" in name or "\\" in name or name in (".", "..") or "\x00" in name:
+def _validate_resource_name(name: str, resource: str) -> None:
+    if (
+        not isinstance(name, str)
+        or not name
+        or "/" in name
+        or "\\" in name
+        or name in (".", "..")
+        or "\x00" in name
+    ):
         raise BehaviorDefinitionError(
-            f"Invalid behavior name {name!r}: must be a plain file stem (no path separators)"
+            f"Invalid {resource} name {name!r}: must be a plain file stem (no path separators)"
         )
-    # Prefer packaged, versioned contracts. Allow a project-local behaviors/
-    # directory as an explicit override/fallback for user-defined contracts.
-    pkg_behaviors = Path(__file__).parent / "behaviors"
-    packaged_path = pkg_behaviors / f"{name}.yaml"
-    local_path = Path.cwd() / "behaviors" / f"{name}.yaml"
-    path = packaged_path if packaged_path.is_file() else local_path
+
+
+def load_contract_raw(name: str) -> dict:
+    """Load a reusable input contract without executing a behavior or model."""
+    _validate_resource_name(name, "contract")
+    package_dir = Path(__file__).parent / "contracts"
+    project_dir = Path.cwd() / "contracts"
+    project_path = project_dir / f"{name}.yaml"
+    package_path = package_dir / f"{name}.yaml"
+
+    # Project contracts intentionally take precedence, so a project can
+    # customize or version its own policy without changing installed files.
+    path = project_path if project_path.is_file() else package_path
     if not path.is_file():
         raise BehaviorDefinitionError(
-            f"Behavior '{name}' was not found in the installed package or "
-            f"the current project's behaviors/ directory."
+            f"Contract '{name}' was not found in the current project's contracts/ "
+            "directory or the installed package."
         )
+
+    raw_bytes = path.read_bytes()
+    try:
+        contract = yaml.safe_load(raw_bytes)
+    except yaml.YAMLError as exc:
+        raise BehaviorDefinitionError(f"Contract YAML is invalid: {path}: {exc}") from exc
+
+    if not isinstance(contract, dict):
+        raise BehaviorDefinitionError(
+            f"Contract YAML must be a mapping at the top level: {path}"
+        )
+
+    allowed = {"name", "version", "description", "input"}
+    unknown = set(contract) - allowed
+    if unknown:
+        raise BehaviorDefinitionError(
+            f"Contract '{name}' has unknown top-level keys: {sorted(unknown)}"
+        )
+    if contract.get("name") != name:
+        raise BehaviorDefinitionError(
+            f"Contract file '{name}.yaml' must declare name: {name}"
+        )
+    version = contract.get("version")
+    if not isinstance(version, str) or not version.strip():
+        raise BehaviorDefinitionError(
+            f"Contract '{name}' must declare a non-empty string version"
+        )
+    description = contract.get("description", "")
+    if description and not isinstance(description, str):
+        raise BehaviorDefinitionError(
+            f"Contract '{name}' description must be a string"
+        )
+    input_config = contract.get("input")
+    if not isinstance(input_config, dict) or not isinstance(input_config.get("schema"), dict):
+        raise BehaviorDefinitionError(
+            f"Contract '{name}' must contain an input mapping with a schema mapping"
+        )
+
+    contract["__hash__"] = hashlib.sha256(raw_bytes).hexdigest()
+    contract["__source__"] = str(path)
+    return contract
+
+
+def load_behavior_raw(name: str) -> dict:
+    """Load a behavior YAML file and resolve any reusable input contract.
+
+    This loader performs only enough validation to let lint_behavior aggregate
+    configuration errors. It does not validate nested schema details.
+    """
+    _validate_resource_name(name, "behavior")
+    pkg_behaviors = Path(__file__).parent / "behaviors"
+    project_behaviors = Path.cwd() / "behaviors"
+    project_path = project_behaviors / f"{name}.yaml"
+    package_path = pkg_behaviors / f"{name}.yaml"
+
+    # Project-local behaviors can intentionally override packaged examples.
+    path = project_path if project_path.is_file() else package_path
+    if not path.is_file():
+        raise BehaviorDefinitionError(
+            f"Behavior '{name}' was not found in the current project's behaviors/ "
+            "directory or the installed package."
+        )
+
     raw_bytes = path.read_bytes()
     try:
         behavior = yaml.safe_load(raw_bytes)
-    except yaml.YAMLError as e:
-        raise BehaviorDefinitionError(f"Behavior YAML is invalid: {path}: {e}")
+    except yaml.YAMLError as exc:
+        raise BehaviorDefinitionError(f"Behavior YAML is invalid: {path}: {exc}") from exc
 
     if not isinstance(behavior, dict):
         raise BehaviorDefinitionError(
             f"Behavior YAML must be a mapping at the top level, got {type(behavior).__name__}: {path}"
         )
 
-    # Attach fingerprint — SHA256 of the raw YAML bytes (Change 5)
-    behavior["__hash__"] = hashlib.sha256(raw_bytes).hexdigest()
+    contract_meta = None
+    contract_name = behavior.get("contract")
+    if contract_name is not None:
+        if "input" in behavior:
+            raise BehaviorDefinitionError(
+                "A behavior that references 'contract' must not also define its own 'input' block. "
+                "Edit the project contract or create a new contract version instead."
+            )
+        contract = load_contract_raw(contract_name)
+        behavior["input"] = contract["input"]
+        contract_meta = {
+            "name": contract["name"],
+            "version": contract["version"],
+            "hash": contract["__hash__"],
+        }
+        behavior["__contract__"] = contract_meta
+        behavior["__hash__"] = hashlib.sha256(
+            raw_bytes + bytes.fromhex(contract["__hash__"])
+        ).hexdigest()
+    else:
+        behavior["__hash__"] = hashlib.sha256(raw_bytes).hexdigest()
 
     required_sections = {"name", "model", "input", "output"}
     missing = required_sections - set(behavior.keys())
@@ -334,6 +417,18 @@ def _validate_schema_definition(schema: dict, label: str) -> None:
                 f"{label} field '{field}' optional must be a boolean"
             )
 
+        common_spec_keys = {"type", "optional", "values", "items"}
+        input_spec_keys = {
+            "coerce", "missing_values", "minimum", "maximum", "aliases",
+            "strip", "lowercase", "pattern", "min_length", "max_length",
+        }
+        allowed_spec_keys = common_spec_keys | (input_spec_keys if label == "input" else set())
+        unknown_spec_keys = set(spec) - allowed_spec_keys
+        if unknown_spec_keys:
+            raise BehaviorDefinitionError(
+                f"{label} field '{field}' has unknown schema option(s): {sorted(unknown_spec_keys)}"
+            )
+
         # These are input-boundary features. They are deliberately opt-in so
         # output validation remains strict and model output is never coerced.
         if label == "input":
@@ -346,6 +441,16 @@ def _validate_schema_definition(schema: dict, label: str) -> None:
                     raise BehaviorDefinitionError(
                         f"input field '{field}' coerce is supported only for integer, float, and boolean"
                     )
+
+            for option in ("strip", "lowercase"):
+                if option in spec and not isinstance(spec[option], bool):
+                    raise BehaviorDefinitionError(
+                        f"input field '{field}' {option} must be a boolean"
+                    )
+            if spec.get("lowercase", False) and ftype not in ("string", "enum"):
+                raise BehaviorDefinitionError(
+                    f"input field '{field}' lowercase is supported only for string and enum fields"
+                )
 
             if "missing_values" in spec:
                 markers = spec["missing_values"]
@@ -370,7 +475,7 @@ def _validate_schema_definition(schema: dict, label: str) -> None:
                         raise BehaviorDefinitionError(
                             f"input field '{field}' {bound} is supported only for integer or float fields"
                         )
-                    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+                    if not _finite_number(value):
                         raise BehaviorDefinitionError(
                             f"input field '{field}' {bound} must be a finite number"
                         )
@@ -379,20 +484,68 @@ def _validate_schema_definition(schema: dict, label: str) -> None:
                     f"input field '{field}' minimum cannot exceed maximum"
                 )
 
+            for length_option in ("min_length", "max_length"):
+                if length_option in spec:
+                    value = spec[length_option]
+                    if ftype not in ("string", "enum", "array"):
+                        raise BehaviorDefinitionError(
+                            f"input field '{field}' {length_option} requires string, enum, or array"
+                        )
+                    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                        raise BehaviorDefinitionError(
+                            f"input field '{field}' {length_option} must be a non-negative integer"
+                        )
+            if (
+                "min_length" in spec and "max_length" in spec
+                and spec["min_length"] > spec["max_length"]
+            ):
+                raise BehaviorDefinitionError(
+                    f"input field '{field}' min_length cannot exceed max_length"
+                )
+
+            if "pattern" in spec:
+                if ftype not in ("string", "enum") or not isinstance(spec["pattern"], str):
+                    raise BehaviorDefinitionError(
+                        f"input field '{field}' pattern requires a string or enum field and a regex string"
+                    )
+                try:
+                    re.compile(spec["pattern"])
+                except re.error as exc:
+                    raise BehaviorDefinitionError(
+                        f"input field '{field}' pattern is not a valid regex: {exc}"
+                    )
 
 
-VALID_INPUT_VALIDATION_RULES = {"sum_equals", "date_order"}
+
+VALID_INPUT_VALIDATION_RULES = {
+    "sum_equals",
+    "date_order",
+    "ratio_equals",
+    "compare",
+    "required_if",
+    "forbidden_if",
+}
+
+
+def _finite_number(value: Any) -> bool:
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(float(value))
+    )
 
 
 def _validate_input_config(input_cfg: dict, schema: dict | None = None) -> None:
-    """Validate opt-in input boundary policies before execution."""
+    """Validate opt-in boundary policies and reusable cross-field rules."""
     if not isinstance(input_cfg, dict):
         raise BehaviorDefinitionError("'input' must be a mapping")
     schema = schema if schema is not None else input_cfg.get("schema", {})
     if not isinstance(schema, dict):
         raise BehaviorDefinitionError("input.schema must be a mapping")
 
-    allowed = {"schema", "extra_fields", "ignore_fields", "prompt_fields", "validation"}
+    allowed = {
+        "schema", "extra_fields", "ignore_fields", "prompt_fields", "validation",
+    }
     unknown = set(input_cfg) - allowed
     if unknown:
         raise BehaviorDefinitionError(f"input has unknown key(s): {sorted(unknown)}")
@@ -406,6 +559,12 @@ def _validate_input_config(input_cfg: dict, schema: dict | None = None) -> None:
         raise BehaviorDefinitionError("input.ignore_fields must be a list of non-empty field names")
     if len(set(ignored)) != len(ignored):
         raise BehaviorDefinitionError("input.ignore_fields cannot contain duplicates")
+    overlap = sorted(set(ignored) & set(schema))
+    if overlap:
+        raise BehaviorDefinitionError(
+            f"input.ignore_fields cannot reference fields declared in input.schema: {overlap}"
+        )
+
     prompt_fields = input_cfg.get("prompt_fields")
     if prompt_fields is not None:
         if not isinstance(prompt_fields, list) or not all(
@@ -421,11 +580,33 @@ def _validate_input_config(input_cfg: dict, schema: dict | None = None) -> None:
             raise BehaviorDefinitionError(
                 f"input.prompt_fields references unknown schema field(s): {unknown_prompt_fields}"
             )
-    overlap = sorted(set(ignored) & set(schema))
-    if overlap:
-        raise BehaviorDefinitionError(
-            f"input.ignore_fields cannot reference fields declared in input.schema: {overlap}"
-        )
+
+    aliases_seen = {}
+    for field, spec in schema.items():
+        if not isinstance(spec, dict):
+            continue
+        aliases = spec.get("aliases", [])
+        if not isinstance(aliases, list) or not all(
+            isinstance(alias, str) and alias and alias != field for alias in aliases
+        ):
+            raise BehaviorDefinitionError(
+                f"Input field '{field}' aliases must be a list of distinct non-empty names"
+            )
+        if len(set(aliases)) != len(aliases):
+            raise BehaviorDefinitionError(
+                f"Input field '{field}' aliases cannot contain duplicates"
+            )
+        for alias in aliases:
+            if alias in schema or alias in ignored:
+                raise BehaviorDefinitionError(
+                    f"Input alias '{alias}' for field '{field}' conflicts with another schema or ignored field"
+                )
+            previous = aliases_seen.get(alias)
+            if previous:
+                raise BehaviorDefinitionError(
+                    f"Input alias '{alias}' is assigned to both '{previous}' and '{field}'"
+                )
+            aliases_seen[alias] = field
 
     rules = input_cfg.get("validation", {})
     if not isinstance(rules, dict):
@@ -439,13 +620,29 @@ def _validate_input_config(input_cfg: dict, schema: dict | None = None) -> None:
     for rule_name in VALID_INPUT_VALIDATION_RULES:
         if rule_name in rules and not isinstance(rules[rule_name], list):
             raise BehaviorDefinitionError(f"input.validation.{rule_name} must be a list")
+
+    def require_field(field: Any, rule_name: str, allowed_types: tuple[str, ...] | None = None) -> None:
+        if not isinstance(field, str) or not field:
+            raise BehaviorDefinitionError(f"input.validation.{rule_name} field names must be non-empty strings")
+        if field not in schema:
+            raise BehaviorDefinitionError(
+                f"input.validation.{rule_name} references unknown input field '{field}'"
+            )
+        if _is_optional(schema[field]):
+            raise BehaviorDefinitionError(
+                f"input.validation.{rule_name} field '{field}' must be required"
+            )
+        if allowed_types and _get_field_type(schema[field]) not in allowed_types:
+            raise BehaviorDefinitionError(
+                f"input.validation.{rule_name} field '{field}' must be one of types {allowed_types}"
+            )
+
     for item in rules.get("sum_equals", []):
         if not isinstance(item, dict) or set(item) - {"total", "components", "tolerance"}:
             raise BehaviorDefinitionError(
                 "input.validation.sum_equals entries must contain only total, components, and optional tolerance"
             )
-        if not isinstance(item.get("total"), str) or not item["total"]:
-            raise BehaviorDefinitionError("input.validation.sum_equals.total must be a field name")
+        total_field = item.get("total")
         components = item.get("components")
         if not isinstance(components, list) or not components or not all(
             isinstance(field, str) and field for field in components
@@ -453,27 +650,10 @@ def _validate_input_config(input_cfg: dict, schema: dict | None = None) -> None:
             raise BehaviorDefinitionError(
                 "input.validation.sum_equals.components must be a non-empty list of field names"
             )
-        referenced = [item["total"], *components]
-        for field in referenced:
-            if field not in schema:
-                raise BehaviorDefinitionError(
-                    f"input.validation.sum_equals references unknown input field '{field}'"
-                )
-            if _get_field_type(schema[field]) not in ("integer", "float"):
-                raise BehaviorDefinitionError(
-                    f"input.validation.sum_equals field '{field}' must be numeric"
-                )
-            if _is_optional(schema[field]):
-                raise BehaviorDefinitionError(
-                    f"input.validation.sum_equals field '{field}' must be required"
-                )
+        for field in [total_field, *components]:
+            require_field(field, "sum_equals", ("integer", "float"))
         tolerance = item.get("tolerance", 0)
-        if (
-            isinstance(tolerance, bool)
-            or not isinstance(tolerance, (int, float))
-            or not math.isfinite(float(tolerance))
-            or tolerance < 0
-        ):
+        if not _finite_number(tolerance) or tolerance < 0:
             raise BehaviorDefinitionError(
                 "input.validation.sum_equals.tolerance must be a finite non-negative number"
             )
@@ -483,24 +663,107 @@ def _validate_input_config(input_cfg: dict, schema: dict | None = None) -> None:
             raise BehaviorDefinitionError(
                 "input.validation.date_order entries must contain earlier and later field names"
             )
-        if not all(isinstance(item.get(key), str) and item[key] for key in ("earlier", "later")):
+        require_field(item.get("earlier"), "date_order", ("datetime",))
+        require_field(item.get("later"), "date_order", ("datetime",))
+
+    for item in rules.get("ratio_equals", []):
+        allowed_keys = {"field", "numerator", "denominator", "multiplier", "offset", "tolerance"}
+        if not isinstance(item, dict) or set(item) - allowed_keys:
             raise BehaviorDefinitionError(
-                "input.validation.date_order earlier and later must be field names"
+                "input.validation.ratio_equals entries must contain field, numerator, denominator, and optional multiplier, offset, tolerance"
             )
-        for key in ("earlier", "later"):
-            field = item[key]
-            if field not in schema:
+        for key in ("field", "numerator", "denominator"):
+            require_field(item.get(key), "ratio_equals", ("integer", "float"))
+        for key, default in (("multiplier", 100), ("offset", 0), ("tolerance", 0)):
+            value = item.get(key, default)
+            if not _finite_number(value):
                 raise BehaviorDefinitionError(
-                    f"input.validation.date_order references unknown input field '{field}'"
+                    f"input.validation.ratio_equals.{key} must be a finite number"
                 )
-            if _get_field_type(schema[field]) != "datetime":
+            if key == "tolerance" and value < 0:
                 raise BehaviorDefinitionError(
-                    f"input.validation.date_order field '{field}' must be datetime"
+                    "input.validation.ratio_equals.tolerance must be non-negative"
                 )
-            if _is_optional(schema[field]):
+
+    for item in rules.get("compare", []):
+        if not isinstance(item, dict) or set(item) != {"left", "operator", "right"}:
+            raise BehaviorDefinitionError(
+                "input.validation.compare entries must contain left, operator, and right field names"
+            )
+        left, right, operator = item.get("left"), item.get("right"), item.get("operator")
+        require_field(left, "compare")
+        require_field(right, "compare")
+        if operator not in ("lt", "lte", "gt", "gte", "eq", "ne"):
+            raise BehaviorDefinitionError(
+                "input.validation.compare.operator must be one of lt, lte, gt, gte, eq, ne"
+            )
+        left_type, right_type = _get_field_type(schema[left]), _get_field_type(schema[right])
+        numeric = {"integer", "float"}
+        compatible = (
+            left_type == right_type
+            or (left_type in numeric and right_type in numeric)
+        )
+        if not compatible:
+            raise BehaviorDefinitionError(
+                f"input.validation.compare fields '{left}' and '{right}' have incompatible types"
+            )
+
+    for rule_name in ("required_if", "forbidden_if"):
+        for item in rules.get(rule_name, []):
+            if not isinstance(item, dict) or set(item) != {"field", "when_field", "equals"}:
                 raise BehaviorDefinitionError(
-                    f"input.validation.date_order field '{field}' must be required"
+                    f"input.validation.{rule_name} entries must contain field, when_field, and equals"
                 )
+            target = item.get("field")
+            when_field = item.get("when_field")
+            if not isinstance(target, str) or target not in schema:
+                raise BehaviorDefinitionError(
+                    f"input.validation.{rule_name} references unknown field '{target}'"
+                )
+            require_field(when_field, rule_name)
+            expected = item.get("equals")
+            if not isinstance(expected, (str, int, float, bool)) or expected is None:
+                raise BehaviorDefinitionError(
+                    f"input.validation.{rule_name}.equals must be a scalar value"
+                )
+            when_spec = schema[when_field]
+            if _get_field_type(when_spec) == "enum" and expected not in when_spec.get("values", []):
+                raise BehaviorDefinitionError(
+                    f"input.validation.{rule_name}.equals is not an allowed value for '{when_field}'"
+                )
+
+
+def load_contract(name: str) -> dict:
+    """Load and strictly validate a reusable contract without running a model."""
+    contract = load_contract_raw(name)
+    input_config = contract["input"]
+    _validate_schema_definition(input_config["schema"], "input")
+    _validate_input_config(input_config, input_config["schema"])
+    return contract
+
+
+def lint_contract(name: str) -> None:
+    """Validate a reusable contract definition without executing a behavior."""
+    contract = load_contract_raw(name)
+    errors = []
+    input_config = contract.get("input", {})
+    schema = input_config.get("schema", {}) if isinstance(input_config, dict) else {}
+
+    try:
+        _validate_schema_definition(schema, "input")
+    except BehaviorDefinitionError as exc:
+        errors.append(str(exc))
+    try:
+        _validate_input_config(input_config, schema)
+    except BehaviorDefinitionError as exc:
+        errors.append(str(exc))
+
+    if errors:
+        formatted = "\\n".join(f"  [{index + 1}] {error}" for index, error in enumerate(errors))
+        raise BehaviorDefinitionError(
+            f"Contract '{name}' failed lint with {len(errors)} error(s):\\n{formatted}"
+        )
+    log("Contract lint passed", f"'{name}' v{contract['version']} is valid", GREEN)
 
 
 def _validate_behavior_sections(behavior: dict) -> None:
@@ -676,37 +939,57 @@ def validate_input(
                     _validate_scalar_value(f"{field}[{i}]", elem, items_type)
             else:
                 _validate_scalar_value(field, value, declared_type)
-        except OutputContractError as e:
-            raise InputContractError(str(e))
+        except OutputContractError as exc:
+            raise InputContractError(str(exc)) from exc
 
-        if isinstance(spec, dict) and declared_type in ("integer", "float"):
-            minimum = spec.get("minimum")
-            maximum = spec.get("maximum")
-            if minimum is not None and value < minimum:
+        if isinstance(spec, dict):
+            if declared_type in ("integer", "float"):
+                minimum = spec.get("minimum")
+                maximum = spec.get("maximum")
+                if minimum is not None and value < minimum:
+                    raise InputContractError(
+                        f"Input field '{field}' is below minimum {minimum}"
+                    )
+                if maximum is not None and value > maximum:
+                    raise InputContractError(
+                        f"Input field '{field}' is above maximum {maximum}"
+                    )
+
+            measured_length = (
+                len(value) if isinstance(value, (str, list)) else None
+            )
+            if measured_length is not None:
+                min_length = spec.get("min_length")
+                max_length = spec.get("max_length")
+                if min_length is not None and measured_length < min_length:
+                    raise InputContractError(
+                        f"Input field '{field}' is shorter than min_length={min_length}"
+                    )
+                if max_length is not None and measured_length > max_length:
+                    raise InputContractError(
+                        f"Input field '{field}' exceeds max_length={max_length}"
+                    )
+            pattern = spec.get("pattern")
+            if pattern is not None and not re.fullmatch(pattern, value):
                 raise InputContractError(
-                    f"Input field '{field}' is below minimum {minimum}"
-                )
-            if maximum is not None and value > maximum:
-                raise InputContractError(
-                    f"Input field '{field}' is above maximum {maximum}"
+                    f"Input field '{field}' does not match its declared pattern"
                 )
 
     if input_config is not None:
         _validate_input_constraints(input_data, input_config)
 
     # Do not print field values here: input may contain PII, secrets, or
-    # customer payloads. Field names and types are sufficient diagnostics.
+    # customer payloads. Field names and value types are sufficient diagnostics.
     log("Input validated", f"{len(provided)} field(s): {', '.join(sorted(provided))}")
     for key, value in input_data.items():
         log_field(key, f"<{type(value).__name__}>")
 
 
 def prepare_input(input_data: dict, input_config: dict) -> tuple[dict, dict]:
-    """Apply explicitly declared input boundary policies without broad coercion.
+    """Apply contract-declared source mapping and normalization.
 
-    Returns a sanitized copy plus field-name-only diagnostics for the trace.
-    Unknown columns remain rejected by default; configured ignore fields and
-    missing markers are handled only when the behavior opts in.
+    Aliases, ignored columns, null markers, coercion, and string normalization
+    are explicit per field. Unknown columns remain rejected unless configured.
     """
     if not isinstance(input_data, dict):
         raise InputContractError(f"Input must be a dict, got {type(input_data).__name__}")
@@ -716,6 +999,26 @@ def prepare_input(input_data: dict, input_config: dict) -> tuple[dict, dict]:
     ignored_fields = []
     missing_fields = []
     coerced_fields = []
+    aliased_fields = []
+    normalized_fields = []
+
+    # Map known source column aliases to canonical contract field names.
+    for field, spec in schema.items():
+        if not isinstance(spec, dict):
+            continue
+        present_aliases = [alias for alias in spec.get("aliases", []) if alias in prepared]
+        if field in prepared and present_aliases:
+            raise InputContractError(
+                f"Input field '{field}' was supplied together with alias column(s): {present_aliases}"
+            )
+        if len(present_aliases) > 1:
+            raise InputContractError(
+                f"Input field '{field}' has more than one configured alias present: {present_aliases}"
+            )
+        if present_aliases:
+            alias = present_aliases[0]
+            prepared[field] = prepared.pop(alias)
+            aliased_fields.append(f"{alias}->{field}")
 
     for field in input_config.get("ignore_fields", []):
         if field in prepared:
@@ -732,9 +1035,14 @@ def prepare_input(input_data: dict, input_config: dict) -> tuple[dict, dict]:
         if field not in prepared or not isinstance(spec, dict):
             continue
 
+        value = prepared[field]
+        if isinstance(value, str) and spec.get("strip", False):
+            value = value.strip()
+            normalized_fields.append(field)
+
         markers = spec.get("missing_values", [])
         if any(
-            type(prepared[field]) is type(marker) and prepared[field] == marker
+            type(value) is type(marker) and value == marker
             for marker in markers
         ):
             if not _is_optional(spec):
@@ -745,40 +1053,46 @@ def prepare_input(input_data: dict, input_config: dict) -> tuple[dict, dict]:
             missing_fields.append(field)
             continue
 
-        if spec.get("coerce", False):
-            value = prepared[field]
-            if isinstance(value, str):
-                raw = value.strip()
-                field_type = _get_field_type(spec)
-                try:
-                    if field_type == "integer":
-                        if not re.fullmatch(r"[+-]?\d+", raw):
-                            raise ValueError("not an integer literal")
-                        prepared[field] = int(raw)
-                    elif field_type == "float":
-                        parsed = float(raw)
-                        if not math.isfinite(parsed):
-                            raise ValueError("not a finite number")
-                        prepared[field] = parsed
-                    elif field_type == "boolean":
-                        normalized = raw.lower()
-                        if normalized in ("true", "yes", "1"):
-                            prepared[field] = True
-                        elif normalized in ("false", "no", "0"):
-                            prepared[field] = False
-                        else:
-                            raise ValueError("not a recognized boolean literal")
-                    if field_type in ("integer", "float", "boolean"):
-                        coerced_fields.append(field)
-                except ValueError as exc:
-                    raise InputContractError(
-                        f"Input field '{field}' cannot be safely coerced to {field_type}: {exc}"
-                    )
+        if spec.get("coerce", False) and isinstance(value, str):
+            raw = value.strip()
+            field_type = _get_field_type(spec)
+            try:
+                if field_type == "integer":
+                    if not re.fullmatch(r"[+-]?\d+", raw):
+                        raise ValueError("not an integer literal")
+                    value = int(raw)
+                elif field_type == "float":
+                    parsed = float(raw)
+                    if not math.isfinite(parsed):
+                        raise ValueError("not a finite number")
+                    value = parsed
+                elif field_type == "boolean":
+                    normalized = raw.lower()
+                    if normalized in ("true", "yes", "1"):
+                        value = True
+                    elif normalized in ("false", "no", "0"):
+                        value = False
+                    else:
+                        raise ValueError("not a recognized boolean literal")
+                if field_type in ("integer", "float", "boolean"):
+                    coerced_fields.append(field)
+            except ValueError as exc:
+                raise InputContractError(
+                    f"Input field '{field}' cannot be safely coerced to {field_type}: {exc}"
+                ) from exc
+
+        if isinstance(value, str) and spec.get("lowercase", False):
+            value = value.lower()
+            normalized_fields.append(field)
+
+        prepared[field] = value
 
     handling = {
         "ignored_fields": sorted(ignored_fields),
         "missing_fields": sorted(missing_fields),
         "coerced_fields": sorted(coerced_fields),
+        "aliased_fields": sorted(aliased_fields),
+        "normalized_fields": sorted(set(normalized_fields)),
         "prompt_fields": (
             list(input_config["prompt_fields"])
             if "prompt_fields" in input_config
@@ -795,17 +1109,16 @@ def _validate_input_constraints(input_data: dict, input_config: dict) -> None:
         total_field = rule["total"]
         component_fields = rule["components"]
         tolerance = float(rule.get("tolerance", 0))
-        if any(field not in input_data for field in [total_field, *component_fields]):
+        referenced = [total_field, *component_fields]
+        if any(field not in input_data for field in referenced):
             raise InputContractError(
-                f"Input sum_equals rule cannot run because one or more configured fields are missing: "
-                f"{[total_field, *component_fields]}"
+                f"Input sum_equals rule cannot run because configured fields are missing: {referenced}"
             )
         values = [input_data[field] for field in component_fields]
         total = input_data[total_field]
-        if not all(isinstance(value, (int, float)) and not isinstance(value, bool)
-                   for value in [*values, total]):
+        if not all(_finite_number(value) for value in [*values, total]):
             raise InputContractError(
-                f"Input sum_equals rule requires numeric fields: {component_fields} and {total_field}"
+                f"Input sum_equals rule requires numeric fields: {referenced}"
             )
         if not math.isclose(sum(values), total, rel_tol=0.0, abs_tol=tolerance):
             raise InputContractError(
@@ -815,14 +1128,10 @@ def _validate_input_constraints(input_data: dict, input_config: dict) -> None:
     for rule in rules.get("date_order", []):
         earlier_field = rule["earlier"]
         later_field = rule["later"]
-        if earlier_field not in input_data or later_field not in input_data:
-            raise InputContractError(
-                f"Input date_order rule cannot run because '{earlier_field}' or '{later_field}' is missing"
-            )
         try:
             earlier = datetime.fromisoformat(input_data[earlier_field].replace("Z", "+00:00"))
             later = datetime.fromisoformat(input_data[later_field].replace("Z", "+00:00"))
-        except (TypeError, ValueError, AttributeError) as exc:
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
             raise InputContractError(
                 f"Input date_order rule requires valid ISO8601 fields: {earlier_field}, {later_field}"
             ) from exc
@@ -836,6 +1145,118 @@ def _validate_input_constraints(input_data: dict, input_config: dict) -> None:
             raise InputContractError(
                 f"Input date_order rule failed: '{later_field}' must be on or after '{earlier_field}'"
             )
+
+    for rule in rules.get("ratio_equals", []):
+        target, numerator, denominator = (
+            rule["field"], rule["numerator"], rule["denominator"]
+        )
+        actual_fields = [target, numerator, denominator]
+        if any(field not in input_data for field in actual_fields):
+            raise InputContractError(
+                f"Input ratio_equals rule cannot run because configured fields are missing: {actual_fields}"
+            )
+        actual = input_data[target]
+        numerator_value = input_data[numerator]
+        denominator_value = input_data[denominator]
+        if not all(_finite_number(value) for value in (actual, numerator_value, denominator_value)):
+            raise InputContractError(
+                f"Input ratio_equals rule requires numeric fields: {actual_fields}"
+            )
+        if denominator_value == 0:
+            raise InputContractError(
+                f"Input ratio_equals rule denominator '{denominator}' cannot be zero"
+            )
+        expected = (
+            (numerator_value / denominator_value) * float(rule.get("multiplier", 100))
+            + float(rule.get("offset", 0))
+        )
+        tolerance = float(rule.get("tolerance", 0))
+        if not math.isclose(actual, expected, rel_tol=0.0, abs_tol=tolerance):
+            raise InputContractError(
+                f"Input ratio_equals rule failed: '{target}' does not match the configured ratio"
+            )
+
+    comparison_ops = {
+        "lt": lambda left, right: left < right,
+        "lte": lambda left, right: left <= right,
+        "gt": lambda left, right: left > right,
+        "gte": lambda left, right: left >= right,
+        "eq": lambda left, right: left == right,
+        "ne": lambda left, right: left != right,
+    }
+    for rule in rules.get("compare", []):
+        left_field, right_field = rule["left"], rule["right"]
+        if left_field not in input_data or right_field not in input_data:
+            raise InputContractError(
+                f"Input compare rule cannot run because '{left_field}' or '{right_field}' is missing"
+            )
+        try:
+            matched = comparison_ops[rule["operator"]](
+                input_data[left_field], input_data[right_field]
+            )
+        except (TypeError, KeyError) as exc:
+            raise InputContractError(
+                f"Input compare rule could not compare '{left_field}' and '{right_field}'"
+            ) from exc
+        if not matched:
+            raise InputContractError(
+                f"Input compare rule failed: '{left_field}' {rule['operator']} '{right_field}'"
+            )
+
+    for rule_name in ("required_if", "forbidden_if"):
+        for rule in rules.get(rule_name, []):
+            target = rule["field"]
+            condition_field = rule["when_field"]
+            if condition_field not in input_data:
+                raise InputContractError(
+                    f"Input {rule_name} rule cannot run because '{condition_field}' is missing"
+                )
+            condition_matches = input_data[condition_field] == rule["equals"]
+            value_present = (
+                target in input_data
+                and input_data[target] is not None
+                and input_data[target] != ""
+            )
+            if rule_name == "required_if" and condition_matches and not value_present:
+                raise InputContractError(
+                    f"Input required_if rule failed: '{target}' is required when '{condition_field}' matches its configured value"
+                )
+            if rule_name == "forbidden_if" and condition_matches and value_present:
+                raise InputContractError(
+                    f"Input forbidden_if rule failed: '{target}' must be absent when '{condition_field}' matches its configured value"
+                )
+
+
+
+class ContractValidator:
+    """Preloaded reusable contract for high-volume record validation.
+
+    Construct once per batch or service instance. The validated contract
+    definition and its fingerprint are reused for every record; only record
+    preparation and validation run per call.
+    """
+
+    def __init__(self, name: str):
+        self.contract = load_contract(name)
+        self.name = self.contract["name"]
+        self.version = self.contract["version"]
+        self.contract_hash = self.contract["__hash__"]
+
+    def validate(self, input_data: dict) -> tuple[dict, dict]:
+        """Validate one record and return (prepared_record, handling_metadata)."""
+        input_config = self.contract["input"]
+        prepared, handling = prepare_input(input_data, input_config)
+        validate_input(prepared, input_config["schema"], input_config)
+        return prepared, handling
+
+
+def validate_contract(name: str, input_data: dict) -> tuple[dict, dict]:
+    """Validate one record by contract name, without calling a model.
+
+    For batch jobs or long-running services, instantiate ContractValidator
+    once and call its validate() method for each record to avoid reloading YAML.
+    """
+    return ContractValidator(name).validate(input_data)
 
 
 # ── Prompt Construction ───────────────────────────────────────────────────────
@@ -1470,7 +1891,7 @@ def apply_validation_rules(data: dict, rules: dict, output_schema: dict) -> None
 # ── Behavior Linter ───────────────────────────────────────────────────────────
 
 VALID_TOP_LEVEL_KEYS = {
-    "name", "model", "input", "output",
+    "name", "model", "input", "output", "contract",
     "validation", "normalization", "missing", "defaults",
     "guidance", "deterministic", "short_circuit",
 }
@@ -2002,6 +2423,13 @@ def normalize_before_validation(data: dict, output_schema: dict) -> dict:
         # No other types are mutated here
     return repaired
 
+def _attach_contract_trace(trace: dict, behavior: dict) -> dict:
+    contract = behavior.get("__contract__")
+    if contract:
+        trace["contract"] = contract
+    return trace
+
+
 def run_behavior(name: str, input_data: dict) -> tuple[dict, dict]:
     """
     Execute a named behavior against the given input.
@@ -2070,7 +2498,7 @@ def run_behavior(name: str, input_data: dict) -> tuple[dict, dict]:
                 "input_handling": input_handling,
             }
             log("Short-circuit", f"Tiny input (<{sc_min_len} chars) — returned contract-defined default", YELLOW)
-            return out, trace
+            return out, _attach_contract_trace(trace, behavior)
 
     # --- Deterministic rules block (contract-driven, experimental) ---
     deterministic_output = apply_deterministic_rules(
@@ -2097,7 +2525,7 @@ def run_behavior(name: str, input_data: dict) -> tuple[dict, dict]:
             "input_handling": input_handling,
         }
         log("Deterministic rules", f"returned contract-defined output for {name}", GREEN)
-        return repaired, trace
+        return repaired, _attach_contract_trace(trace, behavior)
 
     # --- Guidance-based pre-classification (legacy heuristic, optional) ---
     guidance_output = pre_classify_by_guidance(behavior, input_schema, input_data, output_schema)
@@ -2119,7 +2547,7 @@ def run_behavior(name: str, input_data: dict) -> tuple[dict, dict]:
             "input_handling": input_handling,
         }
         log("Pre-classify", f"returned deterministic output for behavior {name}", GREEN)
-        return repaired, trace
+        return repaired, _attach_contract_trace(trace, behavior)
 
     # --- LLM path with one retry for malformed JSON ---
     attempt = 0
@@ -2176,7 +2604,7 @@ def run_behavior(name: str, input_data: dict) -> tuple[dict, dict]:
         "decision_mode": "llm",
         "input_handling": input_handling,
     }
-    return data, trace
+    return data, _attach_contract_trace(trace, behavior)
 
 def diff_behaviors(name_a: str, name_b: str):
     a = load_behavior(name_a)

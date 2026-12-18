@@ -3,8 +3,9 @@
 This example demonstrates how Plumber can adapt a behavior contract to one
 specific source format without baking that source's assumptions into the SDK.
 
-The bundled behavior is
-`src/vaiibu/plumber/behaviors/insurance_claim_triage.v1.yaml`.
+The reusable input contract is
+`src/vaiibu/plumber/contracts/insurance_claims.v1.yaml`. The example behavior
+`insurance_claim_triage.v1` references it without duplicating the schema.
 
 ## What this contract declares
 
@@ -43,10 +44,11 @@ python examples/insurance_claims/validate_dataset.py ./insurance_claims.csv
 
 The published `vaiibu-plumber==0.2.0` predates this contract syntax and must not be used to run this example.
 
-The script sends each raw `csv.DictReader` row through the behavior contract.
-The contract handles the explicitly configured type conversions, unknown
-markers, ignored metadata, and semantic checks. It prints row numbers and
-failure reasons, not claim contents.
+The script constructs `ContractValidator("insurance_claims.v1")` once and
+validates each raw `csv.DictReader` row without invoking a model. The contract
+handles explicitly configured type conversions, unknown markers, ignored
+metadata, and semantic checks. It prints row numbers and failure reasons, not
+claim contents.
 
 Use `--fail-on-reject` in CI when any rejected row should fail the job:
 

@@ -15,6 +15,10 @@ def test_vaiibu_is_a_native_namespace_package():
 def test_public_api_is_exported():
     assert callable(plumber.run_behavior)
     assert callable(plumber.lint_behavior)
+    assert callable(plumber.load_contract)
+    assert callable(plumber.lint_contract)
+    assert callable(plumber.validate_contract)
+    assert callable(plumber.ContractValidator)
     assert callable(plumber_api.run_behavior)
     assert callable(plumber.get_core_binary)
     assert callable(plumber.run_core)
@@ -24,10 +28,19 @@ def test_behavior_contracts_are_bundled():
     assert "summarize_ticket" in plumber.BEHAVIORS
     assert "triage_lead" in plumber.BEHAVIORS
     assert "insurance_claim_triage.v1" in plumber.BEHAVIORS
+    assert "insurance_claims.v1" in plumber.CONTRACTS
+    assert "health_claim_status_echo.v1" in plumber.BEHAVIORS
 
 
 def test_bundled_behavior_can_be_linted():
     plumber.lint_behavior("summarize_ticket")
+
+
+def test_reusable_contract_is_packaged_and_lints():
+    assert "health_insurance_claims.v1" in plumber.CONTRACTS
+    assert "insurance_claims.v1" in plumber.CONTRACTS
+    plumber.lint_contract("health_insurance_claims.v1")
+    plumber.lint_behavior("health_claim_status_echo.v1")
 
 
 def test_invalid_behavior_name_is_rejected():
