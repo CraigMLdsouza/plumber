@@ -6,6 +6,13 @@ on:
     tags: ["v*"]
     paths:
       - ".github/workflows/release.yml"
+      - "pyproject.toml"
+      - "src/**"
+      - "plumber-rust/**"
+      - "tests/**"
+      - "test.py"
+      - "README.md"
+      - "examples/**"
 
 permissions:
   contents: write
