@@ -58,6 +58,10 @@ pub struct Config {
     /// Pinned Ed25519 public key (32-byte hex) used to authenticate policy bundles.
     #[serde(default)]
     pub cloud_policy_public_key: Option<String>,
+    /// Trusted Ed25519 public keys keyed by publisher key ID (JSON or YAML map).
+    /// Multiple entries permit a staged rotation with old and new keys trusted at once.
+    #[serde(default)]
+    pub cloud_policy_public_keys: HashMap<String, String>,
     /// Reject unsigned or non-Ed25519 policy bundles from Plumber Cloud.
     #[serde(default)]
     pub require_signed_policies: bool,
@@ -129,6 +133,7 @@ impl Default for Config {
             audit_path: None,
             cloud_url: None,
             cloud_policy_public_key: None,
+            cloud_policy_public_keys: HashMap::new(),
             require_signed_policies: false,
             redis_url: None,
             shared_state_required: false,
@@ -338,6 +343,14 @@ impl Config {
         if let Some(value) = vars.get("PLUMBER_CLOUD_POLICY_PUBLIC_KEY") {
             self.cloud_policy_public_key = non_empty_environment_value(value);
         }
+        if let Some(value) = vars.get("PLUMBER_CLOUD_POLICY_PUBLIC_KEYS") {
+            if value.trim().is_empty() {
+                self.cloud_policy_public_keys.clear();
+            } else {
+                self.cloud_policy_public_keys = serde_json::from_str::<HashMap<String, String>>(value)
+                    .map_err(|e| format!("PLUMBER_CLOUD_POLICY_PUBLIC_KEYS must be a JSON object mapping key IDs to 32-byte public-key hex strings: {e}"))?;
+            }
+        }
         if let Some(value) = parse_environment_value::<bool>(vars, "PLUMBER_REQUIRE_SIGNED_POLICIES")? {
             self.require_signed_policies = value;
         }
@@ -408,8 +421,11 @@ impl Config {
                 return Err("PLUMBER_UPSTREAM_URL is required in production".into());
             }
             if let Some(url) = &self.cloud_url {
-                if self.require_signed_policies && self.cloud_policy_public_key.is_none() {
-                    return Err("PLUMBER_CLOUD_POLICY_PUBLIC_KEY is required when PLUMBER_REQUIRE_SIGNED_POLICIES=true".into());
+                if self.require_signed_policies
+                    && self.cloud_policy_public_key.is_none()
+                    && self.cloud_policy_public_keys.is_empty()
+                {
+                    return Err("PLUMBER_CLOUD_POLICY_PUBLIC_KEY or PLUMBER_CLOUD_POLICY_PUBLIC_KEYS is required when PLUMBER_REQUIRE_SIGNED_POLICIES=true".into());
                 }
                 if !url.to_ascii_lowercase().starts_with("https://") {
                     return Err("PLUMBER_CLOUD_URL must use HTTPS in production".into());
@@ -457,8 +473,24 @@ impl Config {
                 return Err("PLUMBER_CLOUD_POLICY_PUBLIC_KEY must be a 32-byte hex Ed25519 public key".into());
             }
         }
-        if self.require_signed_policies && self.cloud_policy_public_key.is_none() {
-            return Err("PLUMBER_CLOUD_POLICY_PUBLIC_KEY is required when signed policies are required".into());
+        for (key_id, public_key) in &self.cloud_policy_public_keys {
+            let valid_id = !key_id.is_empty()
+                && key_id.len() <= 64
+                && key_id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+            if !valid_id {
+                return Err(format!("policy signing key ID '{key_id}' must be 1-64 ASCII letters, digits, '.', '_' or '-'").into());
+            }
+            let bytes = hex::decode(public_key)
+                .map_err(|_| format!("policy signing key '{key_id}' must be a 32-byte hex Ed25519 public key"))?;
+            if bytes.len() != 32 {
+                return Err(format!("policy signing key '{key_id}' must be a 32-byte hex Ed25519 public key").into());
+            }
+        }
+        if self.require_signed_policies
+            && self.cloud_policy_public_key.is_none()
+            && self.cloud_policy_public_keys.is_empty()
+        {
+            return Err("PLUMBER_CLOUD_POLICY_PUBLIC_KEY or PLUMBER_CLOUD_POLICY_PUBLIC_KEYS is required when signed policies are required".into());
         }
         if let Some(redis_url) = &self.redis_url {
             let parsed = url::Url::parse(redis_url)
@@ -681,6 +713,37 @@ mod tests {
         assert_eq!(cfg.cloud_policy_public_key.as_deref(), Some("2222222222222222222222222222222222222222222222222222222222222222"));
     }
 
+
+    #[test]
+    fn signed_policy_keyring_validates_key_ids_and_public_keys() {
+        let mut cfg = Config::default();
+        cfg.require_signed_policies = true;
+        cfg.cloud_policy_public_keys = HashMap::from([
+            ("publisher-2026".to_string(), "11".repeat(32)),
+            ("publisher-2027".to_string(), "22".repeat(32)),
+        ]);
+        assert!(cfg.validate().is_ok());
+
+        cfg.cloud_policy_public_keys.insert("../bad".to_string(), "11".repeat(32));
+        assert!(cfg.validate().is_err());
+        cfg.cloud_policy_public_keys.remove("../bad");
+        cfg.cloud_policy_public_keys.insert("bad-key".to_string(), "abcd".to_string());
+        assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn signed_policy_keyring_environment_is_parsed() {
+        let mut cfg = Config::default();
+        let json = r#"{"publisher-a":"1111111111111111111111111111111111111111111111111111111111111111","publisher-b":"2222222222222222222222222222222222222222222222222222222222222222"}"#;
+        let vars = HashMap::from([
+            ("PLUMBER_CLOUD_POLICY_PUBLIC_KEYS".to_string(), json.to_string()),
+            ("PLUMBER_REQUIRE_SIGNED_POLICIES".to_string(), "true".to_string()),
+        ]);
+        cfg.apply_environment_map(&vars).unwrap();
+        cfg.validate().unwrap();
+        assert_eq!(cfg.cloud_policy_public_keys.len(), 2);
+        assert!(cfg.require_signed_policies);
+    }
 
     #[test]
     fn tenant_identity_requires_a_valid_pinned_public_key() {
