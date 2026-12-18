@@ -204,3 +204,17 @@ def test_prompt_fields_limit_model_context_without_skipping_input_validation(
     assert "claimant_identifier" not in captured["prompt"]
     assert "PRIVATE-CLAIMANT-ID" not in captured["prompt"]
     assert trace["input_handling"]["prompt_fields"] == ["claim_summary"]
+
+
+
+def test_input_contract_errors_do_not_echo_raw_field_values(tmp_path, monkeypatch):
+    name = _write_behavior(
+        tmp_path, monkeypatch, "input_boundary_contract_test", _contract_source()
+    )
+    payload = _sample_input()
+    payload["severity"] = "PRIVATE-CLAIMANT-DETAIL"
+
+    with pytest.raises(InputContractError) as exc:
+        run_behavior(name, payload)
+
+    assert "PRIVATE-CLAIMANT-DETAIL" not in str(exc.value)
