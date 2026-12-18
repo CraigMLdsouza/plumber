@@ -110,13 +110,15 @@ fn read_bundle(path: &Path) -> Result<PolicyBundle, Box<dyn std::error::Error>> 
     let text = fs::read_to_string(path)?;
     match serde_json::from_str::<PolicyBundle>(&text) {
         Ok(bundle) => Ok(bundle),
-        Err(json_error) => serde_yaml::from_str::<PolicyBundle>(&text).map_err(|yaml_error| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("input is neither valid policy JSON ({json_error}) nor YAML ({yaml_error})"),
-            )
-            .into()
-        }),
+        Err(json_error) => {
+            let bundle = serde_yaml::from_str::<PolicyBundle>(&text).map_err(|yaml_error| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("input is neither valid policy JSON ({json_error}) nor YAML ({yaml_error})"),
+                )
+            })?;
+            Ok(bundle)
+        },
     }
 }
 
