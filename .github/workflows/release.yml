@@ -26,7 +26,7 @@ permissions:
 
 jobs:
   build-core:
-    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v0.2.1]'))
     name: Build Core (${{ matrix.target }})
     strategy:
       fail-fast: false
@@ -58,7 +58,7 @@ jobs:
       - name: Verify tag and source versions
         shell: bash
         env:
-          PLUMBER_RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
+          PLUMBER_RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v0.2.1]') && 'v0.2.1') || github.ref_name }}
         run: |
           python - <<'PY'
           import os, re, tomllib
@@ -101,7 +101,7 @@ jobs:
           if-no-files-found: error
 
   publish-release:
-    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v0.2.1]'))
     name: Publish GitHub release and Python package
     needs: build-core
     runs-on: ubuntu-latest
@@ -144,7 +144,7 @@ jobs:
       - name: Publish GitHub release assets
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
+          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v0.2.1]') && 'v0.2.1') || github.ref_name }}
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: release-assets/*
