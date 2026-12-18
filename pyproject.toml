@@ -43,11 +43,12 @@ Changelog = "https://github.com/CraigMLdsouza/plumber/releases"
 PyPI = "https://pypi.org/project/vaiibu-plumber/"
 
 [tool.setuptools]
+include-package-data = true
+
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["vaiibu*"]
 namespaces = true
-include-package-data = true
 
 [tool.setuptools.package-data]
 vaiibu = ["behaviors/*.yaml", "configs/*.yaml"]
