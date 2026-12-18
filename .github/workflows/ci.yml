@@ -95,6 +95,31 @@ jobs:
       - name: Runtime config smoke test
         run: ./target/release/plumber-core --config configs/default.yaml --print-config
 
+      - name: Policy publisher CLI smoke test
+        run: |
+          temp_dir=$(mktemp -d)
+          trap 'rm -rf "$temp_dir"' EXIT
+          ./target/release/plumber-policy keygen \
+            --key-id ci-publisher \
+            --private-key "$temp_dir/publisher.pk8" \
+            --public-keys "$temp_dir/public-keys.json"
+          cat > "$temp_dir/policy.yaml" <<'YAML'
+          version: ci-policy-v1
+          rules:
+            - name: ci-allow
+              enabled: true
+              action: allow
+              window_seconds: 60
+          YAML
+          ./target/release/plumber-policy sign \
+            --input "$temp_dir/policy.yaml" \
+            --output "$temp_dir/policy.signed.json" \
+            --key-id ci-publisher \
+            --private-key "$temp_dir/publisher.pk8"
+          ./target/release/plumber-policy verify \
+            --input "$temp_dir/policy.signed.json" \
+            --public-keys "$temp_dir/public-keys.json"
+
   docker:
     name: Docker image smoke test
     runs-on: ubuntu-latest
