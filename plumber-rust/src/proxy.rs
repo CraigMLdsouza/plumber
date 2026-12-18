@@ -18,7 +18,7 @@ use crate::audit::{AuditEvent, AuditLog};
 use crate::config::{Config, Rule, RuleAction, UpstreamRoute};
 use crate::hitl::{ApprovalRegistry, Decision};
 use crate::mcp;
-use crate::metrics::Metrics;
+use crate::metrics::{Metrics, RequestGuard};
 use crate::state::StateStore;
 use crate::tenant_identity::{self, TenantIdentityError};
 use axum::{
@@ -167,7 +167,7 @@ fn track_response(state: &AppState, response: Response<Body>) -> Response<Body> 
 
 #[allow(clippy::too_many_arguments)]
 pub async fn handle_proxy(State(state): State<Arc<AppState>>, req: Request) -> Response<Body> {
-    let _request_guard = state.metrics.start_request();
+    let request_guard = state.metrics.start_request();
     let started = Instant::now();
     let request_id = uuid::Uuid::new_v4().to_string();
     let method = req.method().clone();
@@ -249,7 +249,7 @@ pub async fn handle_proxy(State(state): State<Arc<AppState>>, req: Request) -> R
         return track_response(&state, resp);
     }
 
-    let response = forward(&state, &tenant, &request_id, method, uri, headers, body_bytes, tool_name, started).await;
+    let response = forward(&state, &tenant, &request_id, method, uri, headers, body_bytes, tool_name, started, request_guard).await;
     track_response(&state, response)
 }
 
@@ -491,6 +491,7 @@ async fn forward(
     body: axum::body::Bytes,
     tool_name: Option<String>,
     started: Instant,
+    request_guard: RequestGuard,
 ) -> Response<Body> {
     // Longest path-prefix match wins. Destinations come exclusively from the
     // operator's static config; no incoming header/query value can set a host.
@@ -591,9 +592,19 @@ async fn forward(
                 Result<axum::body::Bytes, std::io::Error>
             >(4);
             tokio::spawn(async move {
+                // Keep request activity/latency accounting alive until the
+                // response stream completes or the downstream client closes.
+                let _request_guard = request_guard;
                 let mut total = 0usize;
                 loop {
-                    match up.chunk().await {
+                    let next_chunk = tokio::select! {
+                        _ = sender.closed() => {
+                            tracing::debug!("downstream client closed; cancelling upstream response read");
+                            break;
+                        }
+                        chunk = up.chunk() => chunk,
+                    };
+                    match next_chunk {
                         Ok(Some(chunk)) => {
                             let next_total = total.saturating_add(chunk.len());
                             if next_total > limit {

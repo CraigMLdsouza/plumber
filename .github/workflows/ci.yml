@@ -275,7 +275,16 @@ jobs:
           echo "$routed" | grep -q '"/route?keep=1"'
           python - <<'PY'
           from http.client import HTTPConnection
+          from urllib.request import urlopen
           import time
+
+          def active_requests():
+              with urlopen("http://127.0.0.1:18080/metrics", timeout=1) as metrics_response:
+                  metrics_text = metrics_response.read().decode()
+              active_line = next(line for line in metrics_text.splitlines()
+                                 if line.startswith("plumber_http_active_requests "))
+              return int(active_line.rsplit(" ", 1)[1])
+
           connection = HTTPConnection("127.0.0.1", 18080, timeout=5)
           started = time.monotonic()
           connection.request("GET", "/alt/stream")
@@ -285,9 +294,14 @@ jobs:
           assert response.status == 200, response.status
           assert first_line.startswith(b"data: first"), first_line
           assert first_chunk_seconds < 1.5, first_chunk_seconds
+          assert active_requests() == 1, "stream must remain active after headers/first event"
           remainder = response.read()
           assert b"data: second" in remainder, remainder
           connection.close()
+          deadline = time.monotonic() + 1.0
+          while active_requests() != 0 and time.monotonic() < deadline:
+              time.sleep(0.05)
+          assert active_requests() == 0, "stream completion must release its request guard"
           print(f"Streaming first event delivered in {first_chunk_seconds:.3f}s")
 
           large_connection = HTTPConnection("127.0.0.1", 18080, timeout=2)
