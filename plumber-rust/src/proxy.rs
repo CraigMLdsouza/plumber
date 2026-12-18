@@ -593,10 +593,7 @@ async fn forward(
                         }
                         Some(Err(error)) => {
                             tracing::warn!(%error, "upstream response stream failed");
-                            let io_error = std::io::Error::new(
-                                std::io::ErrorKind::Other,
-                                "upstream response stream failed",
-                            );
+                            let io_error = std::io::Error::other("upstream response stream failed");
                             Some((Err(io_error), (source, total, true)))
                         }
                         None => None,
