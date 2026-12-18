@@ -44,13 +44,13 @@ helm upgrade --install plumber ./deploy/kubernetes/helm \
 
 For local-only operation, leave config.cloudUrl empty and omit the Cloud token secret. Use TLS at your ingress / Gateway API implementation. Keep the Service private unless you intend to expose the proxy.
 
-**Replica safety:** global rate limits and stateful rule counters use shared Redis/Valkey when `PLUMBER_REDIS_URL` is configured. Set `PLUMBER_SHARED_STATE_REQUIRED=true` to refuse startup without it. The Redis operation atomically prunes, checks and records a sliding-window hit, so separate Core processes enforce the same limit. Human-approval records and waiters are still process-local; keep one replica whenever `require-approval` rules are enabled. Audit buffers/files are also node-local, and each replica has its own node identity. The default rollout strategy remains Recreate; change it only after considering policy-version compatibility and approval behavior.
+**Replica safety:** global rate limits, stateful rule counters, pending approval metadata and approval decisions use shared Redis/Valkey when `PLUMBER_REDIS_URL` is configured. Set `PLUMBER_SHARED_STATE_REQUIRED=true` to refuse startup without it. Sliding-window enforcement uses an atomic Lua operation; reviewer decisions are also applied atomically and are polled by the Core replica holding the waiter. The admin approval list is shared across replicas. Approval records contain tenant/tool/rule metadata and an invocation hash only—no tool arguments or request bodies are stored. A Core restart terminates the in-flight HTTP request; Plumber never replays an approval-gated operation automatically. Keep Redis persistence enabled (AOF or the managed service's persistence/backup equivalent) if approval metadata and decisions must survive Redis restarts. Audit buffers/files remain node-local. The default rollout strategy remains Recreate; change it only after considering policy-version compatibility and request interruption during upgrades.
 
 ## 3. AWS ECS / Fargate
 
 Use deploy/cloud/aws/ecs-task-definition.json as a task-definition starting point. Replace account, region, image version, upstream, and Secrets Manager ARNs. Create the ECS service in private subnets and attach an internal Application Load Balancer. Keep the task role least-privilege.
 
-The sample enables a read-only root filesystem, container health checks, awslogs, and Secrets Manager injection. When Cloud sync is enabled, provide HTTPS PLUMBER_CLOUD_URL and a node-specific PLUMBER_CLOUD_NODE_TOKEN. Add `PLUMBER_REDIS_URL` to the task definition's Secrets Manager injection and set `PLUMBER_SHARED_STATE_REQUIRED=true` for shared counters. Keep desired count 1 while human-approval rules are enabled.
+The sample enables a read-only root filesystem, container health checks, awslogs, and Secrets Manager injection. When Cloud sync is enabled, provide HTTPS PLUMBER_CLOUD_URL and a node-specific PLUMBER_CLOUD_NODE_TOKEN. Add `PLUMBER_REDIS_URL` to the task definition's Secrets Manager injection and set `PLUMBER_SHARED_STATE_REQUIRED=true` for shared counters. Redis-backed approval coordination permits multiple Core tasks when every task uses the same Redis backend. A task restart still interrupts its in-flight approval-gated request; do not automatically retry that invocation.
 
 ## 4. Google Cloud Run
 
@@ -133,7 +133,15 @@ The signed message is domain-separated with `plumber-policy-bundle:v1\0`, follow
 
 For rollout compatibility, strict verification is opt-in in this release. With strict mode disabled and no pinned public key, a legacy SHA-256 bundle digest is still accepted as an integrity check only; it does **not** authenticate the publisher. When a pinned public key is configured, a valid Ed25519 signature is required for every bundle. When strict mode is enabled, unsigned or legacy-digest-only bundles are rejected.
 
-## 10. Prometheus metrics
+## 11. Shared human approvals
+
+When `PLUMBER_REDIS_URL` is configured, approval metadata and decisions are shared across Core replicas. `GET /admin/approvals` lists pending approvals from the fleet; `POST /admin/approvals/{id}` can approve or deny a request even when its waiter is on a different Core node.
+
+Only metadata is stored: approval ID, tenant, tool, rule, an invocation SHA-256 fingerprint and timestamps. The underlying tool arguments, prompt and request body are never written to Redis by the approval registry. Each record/status key has the configured approval TTL, and the shared sorted-set index is pruned.
+
+This is durable coordination, not request replay. If the Core process handling a request restarts, its HTTP connection and invocation are lost. A later approval decision will not re-run the original tool call. Clients should treat interrupted requests as indeterminate and reconcile side effects using their own idempotency keys before retrying. Configure Redis AOF or managed-service persistence/backup to retain approval records through Redis restarts.
+
+## 12. Prometheus metrics
 
 Core exposes Prometheus text exposition at `GET /metrics` on the same listener as the proxy. The initial metrics are deliberately low-cardinality:
 
@@ -156,7 +164,7 @@ scrape_configs:
 
 The first exporter establishes the scrape surface and basic request signals. Upstream-specific latency/error metrics, policy-decision counters, Redis health counters, OpenTelemetry tracing and dashboards/alerts remain follow-up work.
 
-## 11. Configuration environment variables
+## 13. Configuration environment variables
 
 Environment variables override YAML settings:
 

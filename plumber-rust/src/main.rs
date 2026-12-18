@@ -77,7 +77,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let node_id = cfg.resolved_node_id();
     let audit = audit::AuditLog::new(node_id.clone(), cfg.audit_path.as_deref());
-    let approvals = Arc::new(hitl::ApprovalRegistry::new(cfg.hitl_ttl_seconds));
+
+    if cfg.shared_state_required && cfg.redis_url.is_none() {
+        return Err(std::io::Error::other(
+            "shared state is required but PLUMBER_REDIS_URL is not configured",
+        ).into());
+    }
+    let store = match cfg.redis_url.as_deref() {
+        Some(redis_url) => state::StateStore::connect(redis_url)
+            .await
+            .map_err(std::io::Error::other)?,
+        None => state::StateStore::new(),
+    };
+    let approvals = Arc::new(hitl::ApprovalRegistry::new(cfg.hitl_ttl_seconds, store.clone()));
     let credentials = Arc::new(proxy::CredentialStats::default());
     let metrics = Arc::new(metrics::Metrics::default());
     let rules = Arc::new(TokioRwLock::new(cfg.rules.clone()));
@@ -89,7 +101,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(sweep_every).await;
-                approvals.sweep_expired();
+                if let Err(error) = approvals.sweep_expired().await {
+                    tracing::warn!(%error, "approval expiry sweep failed");
+                }
             }
         });
     }
@@ -106,18 +120,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .timeout(std::time::Duration::from_secs(30))
         .pool_max_idle_per_host(256)
         .build()?;
-
-    if cfg.shared_state_required && cfg.redis_url.is_none() {
-        return Err(std::io::Error::other(
-            "shared state is required but PLUMBER_REDIS_URL is not configured",
-        ).into());
-    }
-    let store = match cfg.redis_url.as_deref() {
-        Some(redis_url) => state::StateStore::connect(redis_url)
-            .await
-            .map_err(std::io::Error::other)?,
-        None => state::StateStore::new(),
-    };
 
     let state = Arc::new(proxy::AppState {
         cfg: cfg.clone(),
@@ -279,7 +281,13 @@ async fn admin_list_approvals(
     headers: axum::http::HeaderMap,
 ) -> AdminResult<axum::Json<Vec<hitl::PendingApproval>>> {
     check_admin_auth(&state, &headers)?;
-    Ok(axum::Json(state.approvals.list()))
+    match state.approvals.list().await {
+        Ok(approvals) => Ok(axum::Json(approvals)),
+        Err(error) => Err((
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            axum::Json(serde_json::json!({"error":"approval_state_unavailable","message":error})),
+        )),
+    }
 }
 
 async fn admin_decide_approval(
@@ -301,15 +309,18 @@ async fn admin_decide_approval(
             )
         }
     };
-    if s.approvals.decide(&id, decision) {
-        (
+    match s.approvals.decide(&id, decision).await {
+        Ok(true) => (
             axum::http::StatusCode::OK,
             axum::Json(serde_json::json!({"id": id, "decision": body["decision"]})),
-        )
-    } else {
-        (
+        ),
+        Ok(false) => (
             axum::http::StatusCode::NOT_FOUND,
-            axum::Json(serde_json::json!({"error": "unknown or expired approval"})),
-        )
+            axum::Json(serde_json::json!({"error": "unknown, already decided or expired approval"})),
+        ),
+        Err(error) => (
+            axum::http::StatusCode::SERVICE_UNAVAILABLE,
+            axum::Json(serde_json::json!({"error":"approval_state_unavailable","message":error})),
+        ),
     }
 }

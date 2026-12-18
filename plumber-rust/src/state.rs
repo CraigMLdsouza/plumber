@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufStream};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufStream};
 use tokio::net::TcpStream;
 use tokio::sync::Mutex as TokioMutex;
 
@@ -117,6 +117,8 @@ fn decode_url_component(value: &str) -> Result<String, String> {
 enum RespValue {
     Simple(String),
     Integer(i64),
+    Bulk(Option<String>),
+    Array(Vec<RespValue>),
 }
 
 struct RedisConnection {
@@ -182,7 +184,7 @@ impl RedisConnection {
     }
 }
 
-async fn read_resp<R: tokio::io::AsyncBufRead + Unpin>(reader: &mut R) -> Result<RespValue, String> {
+async fn read_resp<R: tokio::io::AsyncBufRead + AsyncRead + Unpin>(reader: &mut R) -> Result<RespValue, String> {
     let mut line = String::new();
     reader.read_line(&mut line).await
         .map_err(|_| "Redis response read failed".to_string())?;
@@ -197,6 +199,43 @@ async fn read_resp<R: tokio::io::AsyncBufRead + Unpin>(reader: &mut R) -> Result
         b':' => content[1..].parse::<i64>()
             .map(RespValue::Integer)
             .map_err(|_| "Redis returned an invalid integer".into()),
+        b'$' => {
+            let length = content[1..].parse::<isize>()
+                .map_err(|_| "Redis returned an invalid bulk-string length".to_string())?;
+            if length < 0 {
+                return Ok(RespValue::Bulk(None));
+            }
+            let size = usize::try_from(length)
+                .map_err(|_| "Redis bulk-string length is invalid".to_string())?;
+            if size > 16 * 1024 * 1024 {
+                return Err("Redis bulk-string response exceeds the 16 MiB safety limit".into());
+            }
+            let mut bytes = vec![0; size + 2];
+            reader.read_exact(&mut bytes).await
+                .map_err(|_| "Redis bulk-string response was truncated".to_string())?;
+            if bytes[size..] != *b"\r\n" {
+                return Err("Redis bulk-string response terminator is invalid".into());
+            }
+            bytes.truncate(size);
+            let value = String::from_utf8(bytes)
+                .map_err(|_| "Redis bulk-string response is not valid UTF-8".to_string())?;
+            Ok(RespValue::Bulk(Some(value)))
+        }
+        b'*' => {
+            let count = content[1..].parse::<isize>()
+                .map_err(|_| "Redis returned an invalid array length".to_string())?;
+            if count < 0 {
+                return Ok(RespValue::Array(Vec::new()));
+            }
+            if count as usize > 100_000 {
+                return Err("Redis response array exceeds the safety limit".into());
+            }
+            let mut values = Vec::with_capacity(count as usize);
+            for _ in 0..count {
+                values.push(Box::pin(read_resp(reader)).await?);
+            }
+            Ok(RespValue::Array(values))
+        }
         _ => Err("Redis returned an unexpected RESP value type".into()),
     }
 }
@@ -273,6 +312,116 @@ impl RedisBackend {
             RespValue::Integer(0) => Ok(false),
             _ => Err("Redis shared-state script returned an unexpected response".into()),
         }
+    }
+
+
+    async fn store_pending_approval(&self, approval: &crate::hitl::PendingApproval) -> Result<(), String> {
+        let record = serde_json::to_string(approval)
+            .map_err(|_| "could not serialize approval metadata".to_string())?;
+        let expires = chrono::DateTime::parse_from_rfc3339(&approval.expires_at)
+            .map_err(|_| "approval expiry timestamp is invalid".to_string())?
+            .timestamp_millis();
+        let ttl_ms = expires.saturating_sub(chrono::Utc::now().timestamp_millis()).max(1);
+        let record_key = format!("plumber:approvals:v1:record:{}", approval.id);
+        let status_key = format!("plumber:approvals:v1:status:{}", approval.id);
+        let index_key = "plumber:approvals:v1:index";
+
+        for args in [
+            vec!["SET".into(), record_key, record, "PX".into(), ttl_ms.to_string()],
+            vec!["SET".into(), status_key, "pending".into(), "PX".into(), ttl_ms.to_string()],
+            vec!["ZADD".into(), index_key.into(), expires.to_string(), approval.id.clone()],
+        ] {
+            match self.command(&args).await? {
+                RespValue::Simple(_) | RespValue::Integer(_) => {}
+                _ => return Err("Redis returned an unexpected response while registering approval".into()),
+            }
+        }
+        Ok(())
+    }
+
+    async fn decide_pending_approval(&self, id: &str, decision: &str) -> Result<bool, String> {
+        const SCRIPT: &str = r#"
+local record_ttl = redis.call('PTTL', KEYS[1])
+if record_ttl <= 0 then return -1 end
+if redis.call('GET', KEYS[2]) ~= 'pending' then return 0 end
+redis.call('SET', KEYS[2], ARGV[1], 'PX', record_ttl)
+return 1
+"#;
+        let args = vec![
+            "EVAL".into(),
+            SCRIPT.into(),
+            "2".into(),
+            format!("plumber:approvals:v1:record:{id}"),
+            format!("plumber:approvals:v1:status:{id}"),
+            decision.into(),
+        ];
+        match self.command(&args).await? {
+            RespValue::Integer(1) => Ok(true),
+            RespValue::Integer(0) | RespValue::Integer(-1) => Ok(false),
+            _ => Err("Redis returned an unexpected approval decision response".into()),
+        }
+    }
+
+    async fn pending_approval_decision(&self, id: &str) -> Result<Option<String>, String> {
+        let args = vec![
+            "GET".into(),
+            format!("plumber:approvals:v1:status:{id}"),
+        ];
+        match self.command(&args).await? {
+            RespValue::Bulk(value) => Ok(value),
+            _ => Err("Redis returned an unexpected approval status response".into()),
+        }
+    }
+
+    async fn list_pending_approvals(&self) -> Result<Vec<crate::hitl::PendingApproval>, String> {
+        const INDEX: &str = "plumber:approvals:v1:index";
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        let prune = vec![
+            "ZREMRANGEBYSCORE".into(), INDEX.into(), "-inf".into(), now_ms.to_string(),
+        ];
+        self.command(&prune).await?;
+
+        let query = vec!["ZRANGE".into(), INDEX.into(), "0".into(), "-1".into()];
+        let ids = match self.command(&query).await? {
+            RespValue::Array(values) => values.into_iter().filter_map(|value| match value {
+                RespValue::Bulk(Some(id)) => Some(id),
+                _ => None,
+            }).collect::<Vec<_>>(),
+            _ => return Err("Redis returned an unexpected approval index response".into()),
+        };
+
+        let mut approvals = Vec::new();
+        for id in ids {
+            let status = self.pending_approval_decision(&id).await?;
+            if status.as_deref() != Some("pending") {
+                continue;
+            }
+            let record = vec![
+                "GET".into(),
+                format!("plumber:approvals:v1:record:{id}"),
+            ];
+            let encoded = match self.command(&record).await? {
+                RespValue::Bulk(Some(value)) => value,
+                RespValue::Bulk(None) => continue,
+                _ => return Err("Redis returned an unexpected approval metadata response".into()),
+            };
+            let approval: crate::hitl::PendingApproval = serde_json::from_str(&encoded)
+                .map_err(|_| "stored approval metadata is invalid".to_string())?;
+            approvals.push(approval);
+        }
+        approvals.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+        Ok(approvals)
+    }
+
+    async fn prune_pending_approvals(&self) -> Result<(), String> {
+        let args = vec![
+            "ZREMRANGEBYSCORE".into(),
+            "plumber:approvals:v1:index".into(),
+            "-inf".into(),
+            chrono::Utc::now().timestamp_millis().to_string(),
+        ];
+        self.command(&args).await?;
+        Ok(())
     }
 
     async fn count(&self, key: &str, window: Duration) -> Result<usize, String> {
@@ -362,6 +511,56 @@ impl StateStore {
                 }
             }
             Backend::Redis(redis) => redis.count(&Self::redis_key(tenant, rule), window).await,
+        }
+    }
+
+
+    /// Persist metadata-only approval state in Redis. Tool arguments and
+    /// request payloads are deliberately not stored. Memory mode remains
+    /// process-local and is managed by ApprovalRegistry.
+    pub async fn store_pending_approval(
+        &self,
+        approval: &crate::hitl::PendingApproval,
+    ) -> Result<(), String> {
+        match &self.backend {
+            Backend::Memory(_) => Ok(()),
+            Backend::Redis(redis) => redis.store_pending_approval(approval).await,
+        }
+    }
+
+    /// Apply a single reviewer decision atomically. Returns false for
+    /// unknown, already-decided or expired approvals.
+    pub async fn decide_pending_approval(
+        &self,
+        id: &str,
+        decision: &str,
+    ) -> Result<bool, String> {
+        match &self.backend {
+            Backend::Memory(_) => Ok(false),
+            Backend::Redis(redis) => redis.decide_pending_approval(id, decision).await,
+        }
+    }
+
+    pub async fn pending_approval_decision(&self, id: &str) -> Result<Option<String>, String> {
+        match &self.backend {
+            Backend::Memory(_) => Ok(None),
+            Backend::Redis(redis) => redis.pending_approval_decision(id).await,
+        }
+    }
+
+    pub async fn list_pending_approvals(
+        &self,
+    ) -> Result<Vec<crate::hitl::PendingApproval>, String> {
+        match &self.backend {
+            Backend::Memory(_) => Ok(Vec::new()),
+            Backend::Redis(redis) => redis.list_pending_approvals().await,
+        }
+    }
+
+    pub async fn prune_pending_approvals(&self) -> Result<(), String> {
+        match &self.backend {
+            Backend::Memory(_) => Ok(()),
+            Backend::Redis(redis) => redis.prune_pending_approvals().await,
         }
     }
 
@@ -462,6 +661,37 @@ mod tests {
         assert!(!key.contains("tenant"));
         assert!(!key.contains("spaces"));
         assert!(!key.contains("rule"));
+    }
+
+
+    #[tokio::test]
+    async fn redis_approvals_are_shared_between_independent_stores() {
+        let redis_url = match std::env::var("PLUMBER_TEST_REDIS_URL") {
+            Ok(value) => value,
+            Err(_) => return,
+        };
+        let one = StateStore::connect(&redis_url).await.unwrap();
+        let two = StateStore::connect(&redis_url).await.unwrap();
+        let now = chrono::Utc::now();
+        let info = crate::hitl::PendingApproval {
+            id: uuid::Uuid::new_v4().to_string(),
+            tenant: "tenant-a".into(),
+            tool: "ledger.post".into(),
+            rule: "approval-rule".into(),
+            invocation_hash: "a".repeat(64),
+            created_at: now.to_rfc3339(),
+            expires_at: (now + chrono::Duration::seconds(30)).to_rfc3339(),
+        };
+        one.store_pending_approval(&info).await.unwrap();
+        let listed = two.list_pending_approvals().await.unwrap();
+        assert!(listed.iter().any(|item| item.id == info.id));
+        assert!(!serde_json::to_string(&listed).unwrap().contains("arguments"));
+        assert!(two.decide_pending_approval(&info.id, "approved").await.unwrap());
+        assert_eq!(
+            one.pending_approval_decision(&info.id).await.unwrap().as_deref(),
+            Some("approved")
+        );
+        assert!(!one.decide_pending_approval(&info.id, "denied").await.unwrap());
     }
 
     #[tokio::test]
