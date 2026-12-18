@@ -69,7 +69,6 @@ def main() -> int:
     print(f"Rows read: {total}")
     print(f"Accepted: {accepted}")
     print(f"Rejected: {len(rejected)}")
-    print(f"Severity bands: {dict(sorted(output_bands.items()))}")
     for key, counts in handling_counts.items():
         print(f"{key}: {dict(sorted(counts.items()))}")
 
