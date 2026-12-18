@@ -180,10 +180,10 @@ Vaiibu uses a native Python namespace so products can be installed and released 
 
 - Product distributions use names such as `vaiibu-plumber` and import paths such as `vaiibu.plumber`.
 - Every product owns only its own namespace subtree (for example, `src/vaiibu/plumber/`).
-- The umbrella distribution is maintained in `distributions/vaiibu/`. It contains dependency metadata only and does not ship files into the shared `vaiibu/` import namespace.
+- The umbrella distribution is maintained in the central Vaiibu repository under `python/`. It contains dependency metadata only and does not ship files into the shared `vaiibu/` import namespace.
 - `pip install vaiibu` currently installs Plumber. Future products will be added as optional umbrella extras once those product distributions are published.
 
-For a new Vaiibu Python product, create a separate subpackage under `src/vaiibu/<product>/`, omit `src/vaiibu/__init__.py`, and ensure its wheel includes only its own subtree. See the packaging workflow in `docs/python-packaging.md`.
+For a new Vaiibu Python product, create a separate subpackage under `src/vaiibu/<product>/`, omit `src/vaiibu/__init__.py`, and ensure its wheel includes only its own subtree. See the [Vaiibu Python packaging guide](https://github.com/CraigMLdsouza/vaiibu/blob/main/python/README.md).
 
 ### Publishing the Vaiibu umbrella distribution
 
