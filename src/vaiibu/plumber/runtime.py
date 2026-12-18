@@ -384,8 +384,9 @@ def _validate_schema_definition(schema: dict, label: str) -> None:
 VALID_INPUT_VALIDATION_RULES = {"sum_equals", "date_order"}
 
 
-def _validate_input_config(input_cfg: dict) -> None:
+def _validate_input_config(input_cfg: dict, schema: dict | None = None) -> None:
     """Validate opt-in input boundary policies before execution."""
+    schema = schema if schema is not None else input_cfg.get("schema", {})
     if not isinstance(input_cfg, dict):
         raise BehaviorDefinitionError("'input' must be a mapping")
 
@@ -403,6 +404,11 @@ def _validate_input_config(input_cfg: dict) -> None:
         raise BehaviorDefinitionError("input.ignore_fields must be a list of non-empty field names")
     if len(set(ignored)) != len(ignored):
         raise BehaviorDefinitionError("input.ignore_fields cannot contain duplicates")
+    overlap = sorted(set(ignored) & set(schema))
+    if overlap:
+        raise BehaviorDefinitionError(
+            f"input.ignore_fields cannot reference fields declared in input.schema: {overlap}"
+        )
 
     rules = input_cfg.get("validation", {})
     if not isinstance(rules, dict):
@@ -430,6 +436,20 @@ def _validate_input_config(input_cfg: dict) -> None:
             raise BehaviorDefinitionError(
                 "input.validation.sum_equals.components must be a non-empty list of field names"
             )
+        referenced = [item["total"], *components]
+        for field in referenced:
+            if field not in schema:
+                raise BehaviorDefinitionError(
+                    f"input.validation.sum_equals references unknown input field '{field}'"
+                )
+            if _get_field_type(schema[field]) not in ("integer", "float"):
+                raise BehaviorDefinitionError(
+                    f"input.validation.sum_equals field '{field}' must be numeric"
+                )
+            if _is_optional(schema[field]):
+                raise BehaviorDefinitionError(
+                    f"input.validation.sum_equals field '{field}' must be required"
+                )
         tolerance = item.get("tolerance", 0)
         if (
             isinstance(tolerance, bool)
@@ -450,6 +470,20 @@ def _validate_input_config(input_cfg: dict) -> None:
             raise BehaviorDefinitionError(
                 "input.validation.date_order earlier and later must be field names"
             )
+        for key in ("earlier", "later"):
+            field = item[key]
+            if field not in schema:
+                raise BehaviorDefinitionError(
+                    f"input.validation.date_order references unknown input field '{field}'"
+                )
+            if _get_field_type(schema[field]) != "datetime":
+                raise BehaviorDefinitionError(
+                    f"input.validation.date_order field '{field}' must be datetime"
+                )
+            if _is_optional(schema[field]):
+                raise BehaviorDefinitionError(
+                    f"input.validation.date_order field '{field}' must be required"
+                )
 
 
 def _validate_behavior_sections(behavior: dict) -> None:
@@ -459,7 +493,8 @@ def _validate_behavior_sections(behavior: dict) -> None:
     Rejects malformed configuration before it can reach execution. Field-level
     references are validated by `lint_behavior` (which needs the full schema).
     """
-    _validate_input_config(behavior.get("input", {}))
+    input_config = behavior.get("input", {})
+    _validate_input_config(input_config, input_config.get("schema", {}))
 
     # validation: mapping of known rule names -> mapping of field -> params
     validation = behavior.get("validation")
@@ -1446,7 +1481,7 @@ def lint_behavior(name: str) -> None:
     except BehaviorDefinitionError as exc:
         errors.append(str(exc))
     try:
-        _validate_input_config(input_cfg)
+        _validate_input_config(input_cfg, input_schema)
     except BehaviorDefinitionError as exc:
         errors.append(str(exc))
 
