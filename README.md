@@ -43,7 +43,7 @@ The first Core invocation requires network access to GitHub Releases. Subsequent
 - macOS Intel (x86_64)
 - Windows x86_64
 
-Apple Silicon macOS, Alpine/musl Linux, Windows ARM64 and other targets are not covered by the v0.2.1 prebuilt binaries. Build Core from source for unsupported environments, or set VAIIBU_PLUMBER_CORE_PATH to an executable you manage. The clearer Apple Silicon unsupported-platform error is a post-v0.2.1 fix on main and will ship in a subsequent package release; the published v0.2.1 launcher may try the missing asset and then fail.
+Apple Silicon macOS, Alpine/musl Linux, Windows ARM64 and other targets are not covered by the v0.2.2 prebuilt binaries. The launcher now reports unsupported platforms explicitly. Build Core from source for unsupported environments, or set VAIIBU_PLUMBER_CORE_PATH to an executable you manage.
 
 The cached binary can be overridden explicitly:
 
@@ -352,7 +352,7 @@ GitHub Actions tests Python 3.10–3.13 and builds/tests the Rust Core. Tagging 
 ## Documentation and benchmark
 
 - **Online documentation:** https://vaiibu.vercel.app/plumber
-- **Release:** [Plumber v0.2.1](https://github.com/CraigMLdsouza/plumber/releases/tag/v0.2.1)
+- **Release:** [Plumber v0.2.2](https://github.com/CraigMLdsouza/plumber/releases/tag/v0.2.2)
 - **Reproducible benchmarks:** see [benchmarks/README.md](benchmarks/README.md) and [benchmarks/contract_benchmark.py](benchmarks/contract_benchmark.py).
 
 The v0.2.1 health-claims source-snapshot benchmark validated 15,000 rows across 58 columns with 15,000 accepted and 0 rejected. One local Linux x86_64 / Python 3.13.5 run measured 5,661.81 rows/second including CSV parsing; validator-only p99 was 0.5192 ms. This is one machine-specific source-snapshot measurement, not a cross-platform guarantee or an independent local installation of the PyPI wheel. The private sample CSV is not published.
@@ -370,11 +370,11 @@ Before the first release, configure a PyPI Trusted Publisher for:
 - Workflow: .github/workflows/release.yml
 - Environment: pypi
 
-Then push a version tag matching the Python and Cargo versions, for example v0.2.1. The release workflow builds and validates the Python distribution and all Core binaries before creating the GitHub release. It then attaches the binaries with a SHA256 manifest and publishes the Python wheel and source distribution to PyPI. A missing or mismatched release asset causes the Python launcher to fail clearly rather than substituting an incompatible binary.
+Then push a version tag matching the Python, Cargo and launcher versions, for example v0.2.2. The release workflow builds and validates the Python distribution and all Core binaries before creating the GitHub release. It then attaches the binaries with a SHA256 manifest and publishes the Python wheel and source distribution to PyPI. A missing or mismatched release asset causes the Python launcher to fail clearly rather than substituting an incompatible binary.
 
 ## Security notes
 
-The SDK verifies release archive hashes against SHA256SUMS before extraction. This detects corruption and mismatched assets; it is not an independent signature and depends on the integrity of the GitHub release process. On current `main`, Core additionally supports Ed25519-authenticated policy bundles and key-ID-based key rotation. This capability is not retroactively included in the published v0.2.1 release, and hosted Cloud signing must be integrated before strict signed-policy enforcement is enabled.
+The SDK verifies release archive hashes against SHA256SUMS before extraction. This detects corruption and mismatched assets; it is not an independent signature and depends on the integrity of the GitHub release process. Plumber v0.2.2 includes Ed25519-authenticated policy bundles, key-ID-based key rotation, and static multi-upstream routing. The offline policy publisher is not a hosted Cloud signing service; integrate Cloud signing and install trusted public keys before enabling strict signed-policy enforcement against a Cloud endpoint.
 
 See SECURITY.md for deployment and vulnerability-reporting details.
 
