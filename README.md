@@ -92,6 +92,8 @@ Compose reads this variable from `deploy/docker/.env`; Helm exposes it as `confi
 
 When `audit_path` is configured, Core now refuses to start if it cannot open the file. Subsequent file-write failures are logged without writing event contents to the log. Local JSONL audit files are append-only operational records, not a tamper-evident ledger; use durable external retention/export controls for compliance requirements.
 
+For copyable Python OpenAI/Anthropic, Node.js, generic HTTP, and streaming client examples, see the [integration recipes](docs/INTEGRATIONS.md). Core forwards upstream SSE and chunked response bodies incrementally while enforcing `max_body_bytes`.
+
 ## Rust policy publisher
 
 The Rust package also builds an offline Ed25519 policy publisher CLI. It generates signing keys, signs YAML/JSON policy bundles, verifies signatures, and supports overlapping public-key rotation in Core. See [the policy signing and key rotation guide](plumber-rust/POLICY_SIGNING.md). Keep publisher private keys outside the repository and Core data-plane deployment.
