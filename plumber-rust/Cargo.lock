@@ -869,9 +869,9 @@ name = "plumber-core"
 version = "0.2.2"
 dependencies = [
  "axum",
- "futures-util",
  "chrono",
  "clap",
+ "futures-util",
  "hex",
  "regex",
  "ring",
@@ -1052,6 +1052,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "futures-core",
+ "futures-util",
  "http",
  "http-body",
  "http-body-util",
