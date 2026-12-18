@@ -43,7 +43,9 @@ Changelog = "https://github.com/CraigMLdsouza/plumber/releases"
 PyPI = "https://pypi.org/project/vaiibu-plumber/"
 
 [tool.setuptools]
-packages = ["vaiibu"]
+# Keep namespace resource directories explicit so setuptools treats their
+# YAML files as intentional package contents without discovery warnings.
+packages = ["vaiibu", "vaiibu.behaviors", "vaiibu.configs"]
 include-package-data = true
 
 [tool.setuptools.package-data]
