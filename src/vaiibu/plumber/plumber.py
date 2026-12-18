@@ -6,6 +6,7 @@ from .runtime import (
     load_contract,
     lint_contract,
     validate_contract,
+    ContractValidator,
     BehaviorDefinitionError,
     InputContractError,
     OutputContractError,
@@ -36,7 +37,7 @@ BEHAVIORS = _discover_behaviors()
 CONTRACTS = _discover_contracts()
 
 __all__ = [
-    "run_behavior","lint_behavior","load_contract","lint_contract","validate_contract",
+    "run_behavior","lint_behavior","load_contract","lint_contract","validate_contract","ContractValidator",
     "CONTRACTS","BehaviorDefinitionError","InputContractError",
     "OutputContractError","ValidationRuleError","ModelExecutionError",
     "_get_field_type","_is_optional","_validate_scalar_value","BEHAVIORS"
