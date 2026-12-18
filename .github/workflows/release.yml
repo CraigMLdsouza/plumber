@@ -61,7 +61,7 @@ jobs:
                   f"Release tag {tag} must match Python {python_version} "
                   f"and Rust {core_version}"
               )
-          match = re.search(r'__version__\\s*=\\s*"([^"]+)"', version_text)
+          match = re.search(r'__version__\s*=\s*"([^"]+)"', version_text)
           if not match or match.group(1) != expected:
               raise SystemExit("src/vaiibu/plumber/_version.py does not match the release tag")
           PY
@@ -73,8 +73,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p release-assets
-          tar -C "plumber-rust/target/${{ matrix.target }}/release" \\
-            -czf "release-assets/plumber-core-${{ matrix.target }}.tar.gz" plumber-core
+          tar -C "plumber-rust/target/${{ matrix.target }}/release" -czf "release-assets/plumber-core-${{ matrix.target }}.tar.gz" plumber-core
       - name: Package Core binary (Windows)
         if: matrix.archive == 'zip'
         shell: pwsh
@@ -122,7 +121,7 @@ jobs:
               if asset.is_file():
                   digest = sha256(asset.read_bytes()).hexdigest()
                   lines.append(f"{digest}  {asset.name}")
-          (root / "SHA256SUMS").write_text("\\n".join(lines) + "\\n", encoding="utf-8")
+          (root / "SHA256SUMS").write_text("\n".join(lines) + "\n", encoding="utf-8")
           if not lines:
               raise SystemExit("No Core release assets were downloaded.")
           PY
@@ -163,7 +162,7 @@ jobs:
               raise SystemExit("Python package version does not match v0.2.0")
           if cargo["package"]["version"] != expected:
               raise SystemExit("Rust Core version does not match v0.2.0")
-          match = re.search(r'__version__\\s*=\\s*"([^"]+)"', version_text)
+          match = re.search(r'__version__\s*=\s*"([^"]+)"', version_text)
           if not match or match.group(1) != expected:
               raise SystemExit("_version.py does not match v0.2.0")
           PY
