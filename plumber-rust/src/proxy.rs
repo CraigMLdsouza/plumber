@@ -27,9 +27,12 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::Response,
 };
+use futures_core::Stream;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 use tokio::sync::RwLock as TokioRwLock;
 
@@ -444,6 +447,21 @@ fn approval_denied_response(
     }
 }
 
+/// Adapts a bounded Tokio channel to a byte stream for Axum's response body.
+struct ChannelStream<T> {
+    receiver: tokio::sync::mpsc::Receiver<T>,
+}
+
+impl<T> Unpin for ChannelStream<T> {}
+
+impl<T> Stream for ChannelStream<T> {
+    type Item = T;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.receiver.poll_recv(cx)
+    }
+}
+
 fn forwarded_path_and_query(uri: &axum::http::Uri, route: &UpstreamRoute) -> String {
     let original_path = uri.path();
     let path = if route.strip_prefix {
@@ -539,14 +557,23 @@ async fn forward(
     }
     let resp = builder.body(body.to_vec()).send().await;
     match resp {
-        Ok(up) => {
+        Ok(mut up) => {
             let status = up.status();
             // Only count auth/credential failures, not general 4xx/5xx.
             if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
                 state.credentials.note_failure();
             }
-            // Cap the upstream response body size to prevent OOM (PRD §4.1 Resource Exhaustion).
+            // Responses are streamed to the caller; do not buffer an entire
+            // model response or SSE stream in Core memory. Enforce the same
+            // configured byte ceiling on known and chunked response bodies.
             let limit = state.cfg.max_body_bytes;
+            if up.content_length().is_some_and(|length| length > limit as u64) {
+                audit_event(state, tenant, request_id, uri.path(), method.as_str(),
+                    &tool_name, "block", vec!["__body_exceeded__".into()],
+                    vec![format!("upstream response exceeds {limit} bytes")], started);
+                return json_response(StatusCode::PAYLOAD_TOO_LARGE,
+                    &format!(r#"{{"error":"upstream_response_too_large","limit_bytes":{limit}}}"#));
+            }
             let resp_headers = up.headers().clone();
             let mut response_connection_tokens: Vec<String> = Vec::new();
             for value in resp_headers.get_all("connection").iter() {
@@ -557,25 +584,50 @@ async fn forward(
                     );
                 }
             }
-            let resp_bytes = match up.bytes().await {
-                Ok(b) if b.len() <= limit => b,
-                Ok(_) => {
-                    audit_event(state, tenant, request_id, uri.path(), method.as_str(),
-                        &tool_name, "block", vec!["__body_exceeded__".into()],
-                        vec![format!("upstream response exceeds {limit} bytes")], started);
-                    return json_response(StatusCode::PAYLOAD_TOO_LARGE,
-                        &format!(r#"{{"error":"upstream_response_too_large","limit_bytes":{limit}}}"#));
+            // A small bounded channel lets the caller apply back-pressure:
+            // Core reads only a few chunks ahead and never accumulates the
+            // complete response in memory.
+            let (sender, receiver) = tokio::sync::mpsc::channel::<
+                Result<axum::body::Bytes, std::io::Error>
+            >(4);
+            tokio::spawn(async move {
+                let mut total = 0usize;
+                loop {
+                    match up.chunk().await {
+                        Ok(Some(chunk)) => {
+                            let next_total = total.saturating_add(chunk.len());
+                            if next_total > limit {
+                                tracing::warn!(
+                                    limit_bytes = limit,
+                                    "upstream response stream exceeded configured body limit; terminating stream"
+                                );
+                                let error = std::io::Error::new(
+                                    std::io::ErrorKind::InvalidData,
+                                    "upstream response exceeded configured body limit",
+                                );
+                                let _ = sender.send(Err(error)).await;
+                                break;
+                            }
+                            total = next_total;
+                            if sender.send(Ok(chunk)).await.is_err() {
+                                break; // caller disconnected; cancel upstream read
+                            }
+                        }
+                        Ok(None) => break,
+                        Err(error) => {
+                            tracing::warn!(%error, "upstream response stream failed");
+                            let _ = sender
+                                .send(Err(std::io::Error::other("upstream response stream failed")))
+                                .await;
+                            break;
+                        }
+                    }
                 }
-                Err(_) => {
-                    audit_event(state, tenant, request_id, uri.path(), method.as_str(),
-                        &tool_name, "block", vec!["__upstream__".into()],
-                        vec!["upstream response read failed".into()], started);
-                    return json_response(StatusCode::BAD_GATEWAY, r#"{"error":"upstream_read_failed"}"#);
-                }
-            };
+            });
+            let response_stream = ChannelStream { receiver };
             audit_event(state, tenant, request_id, uri.path(), method.as_str(), &tool_name,
                 "allow", vec![], vec![], started);
-            let mut response = Response::new(Body::from(resp_bytes));
+            let mut response = Response::new(Body::from_stream(response_stream));
             *response.status_mut() = status;
             for (k, v) in resp_headers.iter() {
                 let name = k.as_str().to_ascii_lowercase();

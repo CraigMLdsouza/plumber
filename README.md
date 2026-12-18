@@ -40,7 +40,7 @@ The first Core invocation requires network access to GitHub Releases. Subsequent
 ### Supported prebuilt Core platforms
 
 - Linux x86_64 and aarch64 (glibc)
-- macOS Intel (x86_64)
+- macOS Intel (x86_64) and Apple Silicon (aarch64)
 - Windows x86_64
 
 The v0.2.2 release includes native macOS Apple Silicon (arm64) and Intel (x86_64) Core binaries. Alpine/musl Linux, Windows ARM64 and other targets remain unsupported by the prebuilt release. Build Core from source for unsupported environments, or set VAIIBU_PLUMBER_CORE_PATH to an executable you manage.
@@ -91,6 +91,8 @@ PLUMBER_UPSTREAM_ROUTES='[{"name":"openai","path_prefix":"/openai","upstream_url
 Compose reads this variable from `deploy/docker/.env`; Helm exposes it as `config.upstreamRoutes`; the ECS, Cloud Run, and Azure templates include the environment variable for platform-specific injection. Keep Core private behind your authenticated ingress. Client provider credentials are passed through to their selected upstream; Core does not store provider API keys.
 
 When `audit_path` is configured, Core now refuses to start if it cannot open the file. Subsequent file-write failures are logged without writing event contents to the log. Local JSONL audit files are append-only operational records, not a tamper-evident ledger; use durable external retention/export controls for compliance requirements.
+
+For copyable Python OpenAI/Anthropic, Node.js, generic HTTP, and streaming client examples, see the [integration recipes](docs/INTEGRATIONS.md). Core forwards upstream SSE and chunked response bodies incrementally while enforcing `max_body_bytes`.
 
 ## Rust policy publisher
 

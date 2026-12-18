@@ -871,6 +871,7 @@ dependencies = [
  "axum",
  "chrono",
  "clap",
+ "futures-core",
  "hex",
  "regex",
  "ring",

@@ -134,6 +134,8 @@ Use only explicit, trusted HTTP(S) destinations. Keep the Core endpoint private 
 
 When `audit_path` is configured, Core fails startup if that path cannot be opened. Runtime write errors are logged. Local JSONL records remain node-local and are not a tamper-evident ledger; send them to an approved external audit/logging system with retention and access controls when required.
 
+See [Integration recipes](../docs/INTEGRATIONS.md) for working Python OpenAI/Anthropic and Node.js client base-URL examples, generic HTTP usage, and streaming response behavior.
+
 ## 7. Production checklist
 
 - Terminate external TLS at an approved ingress/load balancer; keep Core on a private network.
