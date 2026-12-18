@@ -108,6 +108,43 @@ Model-backed behavior execution requires the provider configured by the behavior
 
 Built-in contracts are packaged under vaiibu/plumber/behaviors/. For custom contracts, place YAML files in a behaviors/ directory relative to the working directory. The runtime checks packaged contracts first and then the working-directory directory.
 
+#### Custom input contracts
+
+Plumber is not tied to one dataset or domain. Each behavior owns its input and output schemas, and input-boundary relaxations are explicit per behavior. The default remains strict: unexpected columns, missing required fields, invalid types, and invalid enum values are rejected.
+
+Input schemas support:
+
+- `coerce: true` on an integer, float, or boolean field for safe, explicit conversion of common CSV string representations. Model outputs are never coerced.
+- `optional: true` with a field-specific `missing_values: ["?", "", "N/A"]` list. Only those exact markers are omitted; other values still undergo strict type and enum validation.
+- `minimum` and `maximum` for numeric input fields.
+- `input.ignore_fields` for named source columns that must be dropped, or `input.extra_fields: ignore` to drop all undeclared columns. The default is `reject`.
+- `input.validation.sum_equals` and `input.validation.date_order` for cross-field checks.
+
+For example:
+
+```yaml
+input:
+  extra_fields: reject
+  ignore_fields: [source_export_note]
+  schema:
+    quantity: {type: integer, coerce: true, minimum: 1}
+    unit_price: {type: float, coerce: true, minimum: 0}
+    optional_reference:
+      type: string
+      optional: true
+      missing_values: ["", "N/A"]
+    subtotal: {type: float, coerce: true, minimum: 0}
+  validation:
+    sum_equals:
+      - total: subtotal
+        components: [line_total]
+        tolerance: 0.01
+```
+
+The runtime trace records field names handled by coercion, missing-value rules, or ignored-column policies; it does not include the values. Input and output validation logs show field types rather than payload contents.
+
+See `examples/insurance_claims/` for a complete CSV-oriented behavior contract with numeric coercion, selective unknown markers, explicit target-column exclusion, claim arithmetic, and date-order checks. It is an example of a project-specific contract, not an insurance schema imposed on other Plumber users.
+
 ## Plumber Core (Rust proxy)
 
 The Python package manages the executable, but Core remains an independent out-of-process service. You can also build it from source:
