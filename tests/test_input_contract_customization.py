@@ -1,6 +1,7 @@
 """Tests for configurable input-boundary contracts."""
 
 import re
+from pathlib import Path
 from contextlib import redirect_stdout
 from io import StringIO
 from textwrap import dedent
@@ -218,3 +219,14 @@ def test_input_contract_errors_do_not_echo_raw_field_values(tmp_path, monkeypatc
         run_behavior(name, payload)
 
     assert "PRIVATE-CLAIMANT-DETAIL" not in str(exc.value)
+
+
+
+def test_insurance_csv_runner_is_syntax_valid():
+    runner = (
+        Path(__file__).resolve().parents[1]
+        / "examples"
+        / "insurance_claims"
+        / "validate_dataset.py"
+    )
+    compile(runner.read_text(encoding="utf-8"), str(runner), "exec")
