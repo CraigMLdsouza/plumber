@@ -1,6 +1,6 @@
 from pathlib import Path
 
-from vaiibu.runtime import (
+from .runtime import (
     run_behavior,
     lint_behavior,
     BehaviorDefinitionError,

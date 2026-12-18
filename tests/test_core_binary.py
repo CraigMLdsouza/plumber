@@ -6,8 +6,8 @@ import tarfile
 
 import pytest
 
-from vaiibu._version import CORE_VERSION
-from vaiibu.core import (
+from vaiibu.plumber._version import CORE_VERSION
+from vaiibu.plumber.core import (
     CoreBinaryError,
     _asset_name,
     _detect_linux_libc,
@@ -49,7 +49,7 @@ def test_unknown_linux_libc_is_not_assumed_to_be_glibc():
 
 
 def test_linux_libc_detection_falls_back_to_system_markers(tmp_path, monkeypatch):
-    monkeypatch.setattr("vaiibu.core.platform.libc_ver", lambda: ("", ""))
+    monkeypatch.setattr("vaiibu.plumber.core.platform.libc_ver", lambda: ("", ""))
     alpine = tmp_path / "alpine"
     (alpine / "etc").mkdir(parents=True)
     (alpine / "etc" / "alpine-release").write_text("3.21", encoding="utf-8")
@@ -106,7 +106,7 @@ def test_missing_override_path_fails_clearly(monkeypatch):
 def test_default_config_is_added_only_when_not_supplied():
     args = _with_default_config(["--listen", "127.0.0.1:8081"])
     assert args[0] == "--config"
-    assert args[1].endswith("vaiibu/configs/default.yaml")
+    assert args[1].endswith("vaiibu/plumber/configs/default.yaml")
     custom = _with_default_config(["--config", "custom.yaml"])
     assert custom == ["--config", "custom.yaml"]
 
@@ -116,7 +116,7 @@ def test_package_core_version_is_explicit():
 
 
 def test_rust_tar_extraction_never_extracts_unrelated_files(tmp_path):
-    from vaiibu.core import _extract_executable
+    from vaiibu.plumber.core import _extract_executable
 
     archive_path = tmp_path / "bad.tar.gz"
     with tarfile.open(archive_path, "w:gz") as archive:
@@ -133,7 +133,7 @@ def test_rust_tar_extraction_never_extracts_unrelated_files(tmp_path):
 
 
 def test_core_cli_forwards_flags_without_separator(monkeypatch):
-    from vaiibu import cli
+    from vaiibu.plumber import cli
 
     captured = {}
 
@@ -152,7 +152,7 @@ def test_core_cli_forwards_flags_without_separator(monkeypatch):
 
 
 def test_core_cli_accepts_explicit_separator(monkeypatch):
-    from vaiibu import cli
+    from vaiibu.plumber import cli
 
     class Result:
         returncode = 0
@@ -184,7 +184,7 @@ def _make_core_tarball(executable_bytes: bytes) -> bytes:
 
 def test_first_use_download_verifies_and_installs_core(tmp_path, monkeypatch):
     import hashlib
-    from vaiibu import core
+    from vaiibu.plumber import core
 
     target = "x86_64-unknown-linux-gnu"
     asset = _asset_name(target)
@@ -213,7 +213,7 @@ def test_first_use_download_verifies_and_installs_core(tmp_path, monkeypatch):
 
 def test_first_use_download_rejects_checksum_mismatch(tmp_path, monkeypatch):
     import hashlib
-    from vaiibu import core
+    from vaiibu.plumber import core
 
     target = "x86_64-unknown-linux-gnu"
     asset = _asset_name(target)

@@ -1,4 +1,4 @@
-"""Allow `python -m vaiibu` to invoke the Plumber CLI."""
+"""Allow `python -m vaiibu.plumber` to invoke the Plumber CLI."""
 from .cli import main
 
 if __name__ == "__main__":

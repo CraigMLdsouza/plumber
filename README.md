@@ -13,7 +13,15 @@ The Python package is the user-facing installation. It obtains the matching Rust
 
 ## Install
 
+Install the standalone Plumber product:
+
     python -m pip install vaiibu-plumber
+
+Or install the Vaiibu umbrella distribution, which currently includes Plumber:
+
+    python -m pip install vaiibu
+
+Both routes expose Plumber under the same import namespace. The standalone distribution is independently versioned; the umbrella distribution is a lightweight dependency bundle.
 
 The distribution installs the Python SDK and plumber command. It does not run a network installer during pip install. On first use of a Core command, Plumber downloads the matching platform binary from the corresponding GitHub release, verifies it against that release's SHA-256 manifest, and caches it in the current user's application cache. This avoids unsupported or unreliable pip post-install hooks.
 
@@ -73,7 +81,7 @@ Or pass a JSON file:
 
 Python API:
 
-    from vaiibu import run_behavior
+    from vaiibu.plumber import run_behavior
 
     result, trace = run_behavior(
         "summarize_ticket",
@@ -82,7 +90,7 @@ Python API:
 
 ### Launching Plumber Core from Python
 
-    from vaiibu import start_core
+    from vaiibu.plumber import start_core
 
     # Downloads and verifies the matching Core binary on first use.
     proxy = start_core([
@@ -98,7 +106,7 @@ Use run_core([...]) when the Python process should wait for Core to exit. Use ge
 
 Model-backed behavior execution requires the provider configured by the behavior. Gemini requires GEMINI_API_KEY; Ollama requires a reachable local Ollama service and the optional ollama extra. Contract linting and prompt simulation do not require model credentials.
 
-Built-in contracts are packaged under vaiibu/behaviors/. For custom contracts, place YAML files in a behaviors/ directory relative to the working directory. The runtime checks packaged contracts first and then the working-directory directory.
+Built-in contracts are packaged under vaiibu/plumber/behaviors/. For custom contracts, place YAML files in a behaviors/ directory relative to the working directory. The runtime checks packaged contracts first and then the working-directory directory.
 
 ## Plumber Core (Rust proxy)
 
@@ -144,7 +152,7 @@ GitHub Actions tests Python 3.10–3.13 and builds/tests the Rust Core. Tagging 
 
 ## Publishing
 
-The PyPI distribution name is **vaiibu-plumber**. The generic PyPI name **plumber** belongs to an unrelated project.
+The standalone Plumber distribution is **vaiibu-plumber**. The Vaiibu umbrella distribution is **vaiibu** and installs Plumber as a dependency. The generic PyPI name **plumber** belongs to an unrelated project.
 
 Before the first release, configure a PyPI Trusted Publisher for:
 
@@ -164,3 +172,25 @@ See SECURITY.md for deployment and vulnerability-reporting details.
 ## License
 
 AGPL-3.0-only. See LICENSE.
+
+
+## Vaiibu Python distribution architecture
+
+Vaiibu uses a native Python namespace so products can be installed and released independently without competing for a shared `vaiibu/__init__.py`.
+
+- Product distributions use names such as `vaiibu-plumber` and import paths such as `vaiibu.plumber`.
+- Every product owns only its own namespace subtree (for example, `src/vaiibu/plumber/`).
+- The umbrella distribution is maintained in the central Vaiibu repository under `python/`. It contains dependency metadata only and does not ship files into the shared `vaiibu/` import namespace.
+- `pip install vaiibu` currently installs Plumber. Future products will be added as optional umbrella extras once those product distributions are published.
+
+For a new Vaiibu Python product, create a separate subpackage under `src/vaiibu/<product>/`, omit `src/vaiibu/__init__.py`, and ensure its wheel includes only its own subtree. See the [Vaiibu Python packaging guide](https://github.com/CraigMLdsouza/vaiibu/blob/main/python/README.md).
+
+### Publishing the Vaiibu umbrella distribution
+
+Publish Plumber first so the umbrella dependency can resolve. The umbrella
+package has its own version and release tag: update
+`python/pyproject.toml` in the central Vaiibu repository, configure a PyPI Trusted Publisher
+for owner `CraigMLdsouza`, repository `vaiibu`, workflow
+`publish-python.yml`, and environment `pypi`, then push a tag such as
+`vaiibu-v0.1.0`. This publishes the metadata-only `vaiibu` distribution;
+it does not create or replace any product code.

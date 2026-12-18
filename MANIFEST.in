@@ -1,4 +1,4 @@
 include README.md
 include LICENSE
-recursive-include vaiibu/behaviors *.yaml
-recursive-include vaiibu/configs *.yaml
+recursive-include src/vaiibu/plumber/behaviors *.yaml
+recursive-include src/vaiibu/plumber/configs *.yaml

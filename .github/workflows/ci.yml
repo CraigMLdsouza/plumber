@@ -39,12 +39,24 @@ jobs:
         run: |
           plumber list
           plumber lint summarize_ticket
-          python -m vaiibu list
+          python -m vaiibu.plumber list
       - name: Build and validate distributions
         if: matrix.python-version == '3.12'
         run: |
           python -m build
           python -m twine check dist/*
+          python - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+          wheel = next(Path("dist").glob("*.whl"))
+          with ZipFile(wheel) as archive:
+              names = archive.namelist()
+          if "vaiibu/__init__.py" in names:
+              raise SystemExit("Product wheels must not ship the shared namespace initializer.")
+          if not any(name.startswith("vaiibu/plumber/") for name in names):
+              raise SystemExit("The wheel does not contain the vaiibu.plumber product package.")
+          print("Plumber wheel respects the Vaiibu namespace boundary.")
+          PY
           python -m pip install --force-reinstall dist/*.whl
           plumber list
           plumber lint summarize_ticket
@@ -70,3 +82,4 @@ jobs:
         run: cargo build --locked --release
       - name: Runtime config smoke test
         run: ./target/release/plumber-core --config configs/default.yaml --print-config
+
