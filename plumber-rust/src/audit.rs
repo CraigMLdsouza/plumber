@@ -114,8 +114,10 @@ impl AuditLog {
         }
     }
 
-    #[cfg(test)]
-    mod tests {
+}
+
+#[cfg(test)]
+mod tests {
         use super::*;
 
         fn event() -> AuditEvent {
