@@ -1,8 +1,8 @@
 # Reusable input contract for the supplied 15,000-row health-insurance claims dataset.
 # This is an example source contract, not a universal insurance/legal policy.
 #
-# The source's rejection_reason is blank for approved records and populated for
-# rejected records. Financial ratios are recomputed and checked with a small
+# The source's rejection_reason is the literal "N/A" for approved records and
+# populated for rejected records. Financial ratios are recomputed and checked with a small
 # rounding tolerance. This contract validates data shape and internal
 # arithmetic; it does not determine coverage, fraud, medical necessity, or law.
 
