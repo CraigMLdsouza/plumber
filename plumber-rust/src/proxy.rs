@@ -147,12 +147,26 @@ pub async fn handle_proxy(State(state): State<Arc<AppState>>, req: Request) -> R
     };
 
     // Global per-tenant rate cap (0 = unlimited), sliding 60s window.
-    if state.cfg.rate_limit_per_minute > 0
-        && !state.store.check_and_record(&tenant, RATE_RULE, state.cfg.rate_limit_per_minute, Duration::from_secs(60))
-    {
-        audit_event(&state, &tenant, &request_id, &path, method.as_str(), &None,
-            "block", vec![RATE_RULE.into()], vec!["per-tenant rate limit exceeded".into()], started);
-        return json_response(StatusCode::TOO_MANY_REQUESTS, r#"{"error":"rate_limited"}"#);
+    if state.cfg.rate_limit_per_minute > 0 {
+        match state.store
+            .check_and_record(&tenant, RATE_RULE, state.cfg.rate_limit_per_minute, Duration::from_secs(60))
+            .await
+        {
+            Ok(true) => {}
+            Ok(false) => {
+                audit_event(&state, &tenant, &request_id, &path, method.as_str(), &None,
+                    "block", vec![RATE_RULE.into()], vec!["per-tenant rate limit exceeded".into()], started);
+                return json_response(StatusCode::TOO_MANY_REQUESTS, r#"{"error":"rate_limited"}"#);
+            }
+            Err(error) => {
+                tracing::error!(%error, "shared state backend unavailable during global rate-limit check");
+                audit_event(&state, &tenant, &request_id, &path, method.as_str(), &None,
+                    "state-backend-error", vec![RATE_RULE.into()], vec!["shared state backend unavailable".into()], started);
+                if state.cfg.fail_closed {
+                    return json_response(StatusCode::SERVICE_UNAVAILABLE, r#"{"error":"policy_state_unavailable"}"#);
+                }
+            }
+        }
     }
 
     let tool_call = mcp::parse_tool_call(&body_bytes);
@@ -236,11 +250,24 @@ async fn evaluate_rules(
         // Stateful cumulative cap (FR-2).
         if let Some(limit) = rule.max_requests {
             let window = Duration::from_secs(rule.window_seconds.max(1));
-            if !state.store.check_and_record(tenant, &rule.name, limit, window) {
-                violations.push(format!(
+            match state.store.check_and_record(tenant, &rule.name, limit, window).await {
+                Ok(true) => {}
+                Ok(false) => violations.push(format!(
                     "stateful cap: >{limit} matching requests per tenant per {}s",
                     rule.window_seconds
-                ));
+                )),
+                Err(error) => {
+                    tracing::error!(%error, rule = %rule.name, "shared state backend unavailable during rule cap check");
+                    audit_event(state, tenant, request_id, path, "POST",
+                        &tool_call.map(|(n, _)| n.clone()), "state-backend-error",
+                        vec![rule.name.clone()], vec!["shared state backend unavailable".into()], started);
+                    if rule.action == RuleAction::Block || rule.effective_fail_closed(state.cfg.fail_closed) {
+                        return Some(json_response(StatusCode::SERVICE_UNAVAILABLE,
+                            r#"{"error":"policy_state_unavailable"}"#));
+                    }
+                    flagged_rules.push(rule.name.clone());
+                    flagged_reasons.push("shared state backend unavailable; rule cap could not be evaluated".into());
+                }
             }
         }
 

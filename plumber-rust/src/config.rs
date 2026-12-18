@@ -52,6 +52,14 @@ pub struct Config {
     /// Plumber Cloud base URL. None = fully local/community mode.
     #[serde(default)]
     pub cloud_url: Option<String>,
+    /// Redis/Valkey URL for shared rate-limit and stateful-rule coordination.
+    /// Use rediss:// in production so credentials and counters are encrypted in transit.
+    #[serde(default)]
+    pub redis_url: Option<String>,
+    /// Refuse startup unless a shared state backend is configured. Set this on
+    /// multi-replica production fleets that depend on shared enforcement state.
+    #[serde(default)]
+    pub shared_state_required: bool,
     #[serde(default = "default_poll")]
     pub cloud_poll_seconds: u64,
     /// Bearer token issued by Plumber Cloud for this node (sync agent).
@@ -100,6 +108,8 @@ impl Default for Config {
             node_id: String::new(),
             audit_path: None,
             cloud_url: None,
+            redis_url: None,
+            shared_state_required: false,
             cloud_poll_seconds: default_poll(),
             cloud_node_token: None,
             cloud_client_cert_pem: None,
@@ -300,6 +310,12 @@ impl Config {
         if let Some(value) = vars.get("PLUMBER_CLOUD_URL") {
             self.cloud_url = non_empty_environment_value(value);
         }
+        if let Some(value) = vars.get("PLUMBER_REDIS_URL") {
+            self.redis_url = non_empty_environment_value(value);
+        }
+        if let Some(value) = parse_environment_value::<bool>(vars, "PLUMBER_SHARED_STATE_REQUIRED")? {
+            self.shared_state_required = value;
+        }
         if let Some(value) = parse_environment_value::<u64>(vars, "PLUMBER_CLOUD_POLL_SECONDS")? {
             self.cloud_poll_seconds = value;
         }
@@ -337,6 +353,9 @@ impl Config {
             );
         }
         if production {
+            if self.shared_state_required && self.redis_url.is_none() {
+                return Err("PLUMBER_REDIS_URL is required when PLUMBER_SHARED_STATE_REQUIRED=true".into());
+            }
             if self.upstream_url.trim().is_empty() {
                 return Err("PLUMBER_UPSTREAM_URL is required in production".into());
             }
@@ -366,6 +385,13 @@ impl Config {
         }
         if self.max_body_bytes == 0 {
             return Err("max_body_bytes must be > 0".into());
+        }
+        if let Some(redis_url) = &self.redis_url {
+            let parsed = url::Url::parse(redis_url)
+                .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "PLUMBER_REDIS_URL must be a valid redis:// or rediss:// URL"))?;
+            if !matches!(parsed.scheme(), "redis" | "rediss") || parsed.host_str().is_none() {
+                return Err("PLUMBER_REDIS_URL must use redis:// or rediss:// and include a host".into());
+            }
         }
         Ok(())
     }
@@ -518,6 +544,40 @@ mod tests {
             ("PLUMBER_ENV".to_string(), "production".to_string()),
         ]);
         assert!(cfg.apply_environment_map(&vars).unwrap_err().contains("PLUMBER_UPSTREAM_URL"));
+    }
+
+
+    #[test]
+    fn shared_state_required_needs_redis_url() {
+        let mut cfg = Config::default();
+        let vars = HashMap::from([
+            ("PLUMBER_ENV".to_string(), "production".to_string()),
+            ("PLUMBER_UPSTREAM_URL".to_string(), "https://api.example.test".to_string()),
+            ("PLUMBER_SHARED_STATE_REQUIRED".to_string(), "true".to_string()),
+        ]);
+        assert!(cfg.apply_environment_map(&vars).unwrap_err().contains("PLUMBER_REDIS_URL"));
+    }
+
+    #[test]
+    fn redis_url_is_parsed_and_shared_state_flag_overrides() {
+        let mut cfg = Config::default();
+        let vars = HashMap::from([
+            ("PLUMBER_REDIS_URL".to_string(), "rediss://user:pass@redis.example.test:6380/0".to_string()),
+            ("PLUMBER_SHARED_STATE_REQUIRED".to_string(), "true".to_string()),
+        ]);
+        cfg.apply_environment_map(&vars).unwrap();
+        cfg.validate().unwrap();
+        assert_eq!(cfg.redis_url.as_deref(), Some("rediss://user:pass@redis.example.test:6380/0"));
+        assert!(cfg.shared_state_required);
+    }
+
+    #[test]
+    fn invalid_redis_url_is_rejected() {
+        let cfg = Config {
+            redis_url: Some("http://not-redis.example.test".into()),
+            ..Config::default()
+        };
+        assert!(cfg.validate().is_err());
     }
 
     #[test]

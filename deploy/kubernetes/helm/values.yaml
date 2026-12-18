@@ -1,4 +1,6 @@
 replicaCount: 1
+# Set true when the deployment must use a shared Redis/Valkey backend.
+sharedStateRequired: false
 strategy:
   type: Recreate
 
@@ -32,6 +34,9 @@ secrets:
   cloudNodeTokenSecret:
     name: ""
     key: token
+  redisUrlSecret:
+    name: ""
+    key: url
 
 persistence:
   enabled: true

@@ -2,7 +2,7 @@
 
 Plumber uses a control-plane / data-plane model.
 
-- Data plane: deploy plumber-core as a standalone Rust HTTP/MCP proxy inside your VPC or private application network. It handles request traffic and enforces its local policy snapshot.
+- Data plane: deploy plumber-core as a standalone Rust HTTP/MCP proxy inside your VPC or private application network. It handles request traffic and enforces its local policy snapshot. Configure Redis/Valkey for shared global rate limits and stateful rule counters across Core replicas.
 - Control plane: optionally connect nodes outbound to Plumber Cloud using cloud_url, a per-node token, and optionally mTLS. Nodes poll policy bundles and send metadata-only heartbeats/telemetry; Cloud does not need inbound access to your private network.
 - Application / SDK: Python and other clients call the Core URL. The Python behavior runtime routes Gemini and Ollama requests through Core when PLUMBER_CORE_URL is set. A behavior-level model.base_url overrides that default.
 
@@ -20,7 +20,7 @@ docker compose -f deploy/docker/compose.yaml ps
 curl http://127.0.0.1:8080/readyz
 ~~~
 
-Compose binds to loopback by default, runs as a non-root user, drops Linux capabilities, enables a read-only root filesystem, and persists the JSONL audit file in a named volume. Put an authenticated reverse proxy or private load balancer in front before accepting remote traffic.
+Compose starts a Redis 7 service with AOF persistence, waits for Redis readiness, and configures Core with shared state required. It binds the proxy to loopback by default, runs Core as a non-root user, drops Linux capabilities, enables a read-only root filesystem, and persists both Redis data and the JSONL audit file in named volumes. Put an authenticated reverse proxy or private load balancer in front before accepting remote traffic. The bundled Redis container is a local/demo baseline; for production HA, replace it with a managed Redis/Valkey service using TLS, backups and private networking.
 
 Do not commit the real .env file. Prefer your platform secret store over environment files in production.
 
@@ -42,13 +42,13 @@ helm upgrade --install plumber ./deploy/kubernetes/helm \
 
 For local-only operation, leave config.cloudUrl empty and omit the Cloud token secret. Use TLS at your ingress / Gateway API implementation. Keep the Service private unless you intend to expose the proxy.
 
-**Replica safety:** the global rate counter, stateful rule counters, and human-approval registry are process-local. Keep replicaCount at 1 when using those features or a non-zero global rate limit. The default rollout strategy is Recreate, so upgrades can briefly interrupt proxy availability but will not deliberately overlap two stateful Core instances. Do not enable autoscaling for stateful enforcement until a shared distributed state/approval backend exists. Multiple replicas are only appropriate today for stateless policies with global rate limiting disabled and no human-approval/stateful-cap rules. Each replica has its own audit buffer and node identity.
+**Replica safety:** global rate limits and stateful rule counters use shared Redis/Valkey when `PLUMBER_REDIS_URL` is configured. Set `PLUMBER_SHARED_STATE_REQUIRED=true` to refuse startup without it. The Redis operation atomically prunes, checks and records a sliding-window hit, so separate Core processes enforce the same limit. Human-approval records and waiters are still process-local; keep one replica whenever `require-approval` rules are enabled. Audit buffers/files are also node-local, and each replica has its own node identity. The default rollout strategy remains Recreate; change it only after considering policy-version compatibility and approval behavior.
 
 ## 3. AWS ECS / Fargate
 
 Use deploy/cloud/aws/ecs-task-definition.json as a task-definition starting point. Replace account, region, image version, upstream, and Secrets Manager ARNs. Create the ECS service in private subnets and attach an internal Application Load Balancer. Keep the task role least-privilege.
 
-The sample enables a read-only root filesystem, container health checks, awslogs, and Secrets Manager injection. When Cloud sync is enabled, provide HTTPS PLUMBER_CLOUD_URL and a node-specific PLUMBER_CLOUD_NODE_TOKEN. Start with desired count 1 while stateful policies are enabled.
+The sample enables a read-only root filesystem, container health checks, awslogs, and Secrets Manager injection. When Cloud sync is enabled, provide HTTPS PLUMBER_CLOUD_URL and a node-specific PLUMBER_CLOUD_NODE_TOKEN. Add `PLUMBER_REDIS_URL` to the task definition's Secrets Manager injection and set `PLUMBER_SHARED_STATE_REQUIRED=true` for shared counters. Keep desired count 1 while human-approval rules are enabled.
 
 ## 4. Google Cloud Run
 
@@ -58,7 +58,7 @@ Apply deploy/cloud/gcp/cloud-run.yaml after replacing image version, upstream UR
 gcloud run services replace deploy/cloud/gcp/cloud-run.yaml --region YOUR_REGION
 ~~~
 
-Cloud Run's local filesystem is ephemeral. Leave the file audit path unset and send metadata telemetry to Plumber Cloud, or integrate an external audit sink. Keep max instances at 1 when using in-memory stateful enforcement.
+Cloud Run's local filesystem is ephemeral. Leave the file audit path unset and send metadata telemetry to Plumber Cloud, or integrate an external audit sink. Use a managed standalone Redis/Valkey endpoint (cluster-mode disabled or a compatible primary endpoint) and set `PLUMBER_REDIS_URL` from Secret Manager to share rate limits and stateful counters. Set `PLUMBER_SHARED_STATE_REQUIRED=true` in the container. Keep max instances at 1 while human-approval rules are enabled; approval persistence is not distributed yet.
 
 ## 5. Azure Container Apps
 
@@ -66,12 +66,12 @@ Use deploy/cloud/azure/container-app.yaml as a revision template. Create the Con
 
 ~~~bash
 az containerapp secret set -n plumber-core -g YOUR_RESOURCE_GROUP \
-  --secrets plumber-admin-token="$PLUMBER_ADMIN_TOKEN" plumber-cloud-node-token="$PLUMBER_CLOUD_NODE_TOKEN"
+  --secrets plumber-admin-token="$PLUMBER_ADMIN_TOKEN" plumber-cloud-node-token="$PLUMBER_CLOUD_NODE_TOKEN" plumber-redis-url="$PLUMBER_REDIS_URL"
 az containerapp update -n plumber-core -g YOUR_RESOURCE_GROUP \
   --yaml deploy/cloud/azure/container-app.yaml
 ~~~
 
-Keep ingress internal and route through your approved internal gateway. The template defines startup, liveness, and readiness probes and pins min/max replicas to 1 for safety with the current in-memory state model. Use an external audit/log sink or Plumber Cloud telemetry; do not rely on ephemeral container storage.
+Keep ingress internal and route through your approved internal gateway. The template defines startup, liveness, and readiness probes and pins min/max replicas to 1 by default. Supply a managed standalone Redis/Valkey URL through the `plumber-redis-url` secret and set `PLUMBER_SHARED_STATE_REQUIRED=true` to share counters across nodes. Keep one replica while human-approval rules are enabled because approval state is still process-local. Use an external audit/log sink or Plumber Cloud telemetry; do not rely on ephemeral container storage.
 
 ## 6. Python application integration
 
@@ -101,7 +101,8 @@ For non-Python clients, point the provider base URL or MCP server URL at the Cor
 - Set resource requests/limits and configure startup, liveness, and readiness probes.
 - Keep audit files on durable storage or send metadata-only telemetry to an approved destination. Define retention and rotation.
 - Pin images by release version and preferably OCI digest; promote the same image between environments.
-- Start with one replica for global rate limits, stateful caps, or human approvals. These stores are currently process-local.
+- Configure Redis/Valkey for shared global rate limits and stateful rule caps, and set `PLUMBER_SHARED_STATE_REQUIRED=true` so Core refuses an accidental in-memory fallback.
+- Keep one replica when `require-approval` rules are enabled; pending approval records are still process-local.
 - Load-test with real upstream latency, model payload sizes, provider timeouts, and expected concurrency.
 
 ## 8. Configuration environment variables
@@ -114,10 +115,12 @@ Environment variables override YAML settings:
 | PLUMBER_LISTEN | Bind address; use 0.0.0.0:8080 in containers |
 | PLUMBER_UPSTREAM_URL | Upstream base URL for this Core node |
 | PLUMBER_FAIL_CLOSED | Boolean global enforcement default |
-| PLUMBER_RATE_LIMIT_PER_MINUTE | Per-process tenant rate cap; 0 disables |
+| PLUMBER_RATE_LIMIT_PER_MINUTE | Per-tenant rate cap; shared across replicas with Redis, otherwise process-local; 0 disables |
 | PLUMBER_MAX_BODY_BYTES | Request/response body size cap |
 | PLUMBER_NODE_ID | Unique node identity; otherwise hostname fallback |
 | PLUMBER_AUDIT_PATH | Local JSONL audit path; empty disables file output |
+| PLUMBER_REDIS_URL | Optional Redis/Valkey connection URL; use `rediss://` in production |
+| PLUMBER_SHARED_STATE_REQUIRED | Refuse startup without Redis/Valkey when `true` |
 | PLUMBER_CLOUD_URL | Optional Plumber Cloud base URL |
 | PLUMBER_CLOUD_POLL_SECONDS | Policy / telemetry polling interval |
 | PLUMBER_CLOUD_NODE_TOKEN | Per-node Cloud token |
@@ -128,7 +131,7 @@ Environment variables override YAML settings:
 | PLUMBER_ADMIN_ALLOW_UNAUTHENTICATED | Development-only; forbidden in production |
 | PLUMBER_HITL_WEBHOOK_URL | Metadata-only approval webhook |
 
-The Core configuration remains YAML-first for complex rules. Invalid booleans/numbers fail startup rather than being silently ignored.
+The Core configuration remains YAML-first for complex rules. Redis uses a small connection pool per Core process and the standalone Redis/Valkey RESP2 endpoint; Redis Cluster redirection/Sentinel discovery and private custom CA roots are not supported by this first adapter. Use a managed primary/cluster-mode-disabled endpoint with a publicly trusted TLS certificate. Invalid booleans/numbers fail startup rather than being silently ignored.
 
 ## Architecture references
 
