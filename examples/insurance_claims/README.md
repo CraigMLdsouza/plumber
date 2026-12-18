@@ -17,6 +17,9 @@ The bundled behavior is
 - Explicitly ignored source columns: `fraud_reported` and `_c39`. The former
   is a historical target label, not a feature and must not be passed to a
   production model; the latter is an empty export column.
+- An explicit model-prompt allow-list containing only `incident_severity`.
+  The rest of the record is still contract-validated, but identifiers and
+  location fields are not sent if execution falls through to a model.
 - A sum check ensuring injury, property, and vehicle claim amounts equal the
   total claim amount.
 - A date-order check requiring the policy bind date to be on or before the
