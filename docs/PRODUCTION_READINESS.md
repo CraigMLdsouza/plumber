@@ -2,14 +2,14 @@
 
 Last reviewed: 2026-12-19  
 Repository: `CraigMLdsouza/plumber`  
-Main commit reviewed: `98f6c57e576e6b5f0b4310c35d0bd92a98c222b3`  
+Main commit reviewed: `3e15faa0973d231abe9750638afd5fd7ba4e7c07`  
 Release candidate: `v0.2.2` (version tag and publishing still pending)
 
 This document distinguishes capabilities present in the repository from capabilities that still require integration or operational validation. It is not a claim that every deployment topology has been production-certified.
 
 ## Current verification
 
-The CI run for PR #19 (run 143), release preparation PR #20 (run 148), and streaming/integration PR #21 (run 156; GitHub Actions run ID `50390619966`) completed successfully before merge. PR #21's run covered:
+The CI run for PR #19 (run 143), release preparation PR #20 (run 148), streaming/integration PR #21 (run 156; GitHub Actions run ID `50390619966`), and streaming lifecycle PR #22 (GitHub Actions run ID `50391508422`) completed successfully before merge. PR #21's run covered:
 
 - Python 3.10, 3.11, 3.12 and 3.13 test jobs; Python 3.12 also built and validated the package distributions.
 - Rust formatting, Clippy, the full test suite, optimized release build, runtime configuration smoke test and policy-publisher CLI smoke test.
@@ -18,7 +18,7 @@ The CI run for PR #19 (run 143), release preparation PR #20 (run 148), and strea
 - Response-size enforcement: a known oversized upstream response returned 413.
 - Helm lint/render, including multi-upstream routing configuration, and deployment-manifest validation.
 
-The streaming/integration work is merged to `main` in commit `98f6c57e576e6b5f0b4310c35d0bd92a98c222b3`. The published release remains v0.2.1 until the v0.2.2 tag is pushed and its release workflow successfully publishes the GitHub assets, PyPI distributions and GHCR image. Do not describe v0.2.2 as published before verifying those artifacts.
+The streaming/integration work is merged to `main` in commit `98f6c57e576e6b5f0b4310c35d0bd92a98c222b3`; streaming lifecycle accounting and downstream-disconnect cancellation are merged in `3e15faa0973d231abe9750638afd5fd7ba4e7c07`. The published release remains v0.2.1 until the v0.2.2 tag is pushed and its release workflow successfully publishes the GitHub assets, PyPI distributions and GHCR image. Do not describe v0.2.2 as published before verifying those artifacts.
 
 ## Milestone 1 — Production data-plane packaging and deployment
 
@@ -31,7 +31,7 @@ Status: implemented and CI-verified; validate in each target account/cluster bef
 - Python SDK can route supported provider traffic to a separately deployed Core using `PLUMBER_CORE_URL`.
 - Core supports an explicit, validated multi-upstream route table with longest-path-prefix matching, optional prefix stripping, and a default fallback; Compose, Helm, ECS, Cloud Run and Azure templates expose the configuration.
 - Upstream response bodies are forwarded incrementally, including SSE/chunked streaming responses, while enforcing the configured response-size ceiling; the CI Docker test verifies time-to-first-event before the upstream stream completes.
-- Copyable integration recipes are published for Python OpenAI/Anthropic SDKs, Node.js OpenAI, generic HTTP clients, and HTTP-based MCP endpoint routing. The streaming implementation and its Docker acceptance check are merged and verified in PR #21.
+- Copyable integration recipes are published for Python OpenAI/Anthropic SDKs, Node.js OpenAI, generic HTTP clients, and HTTP-based MCP endpoint routing. Streaming support is merged and verified in PR #21; lifecycle metrics and upstream cancellation on downstream disconnect are verified in PR #22.
 - Multi-architecture GHCR image workflow targets Linux amd64 and arm64.
 - Python Core launcher and release matrix cover Linux x86_64/aarch64, macOS Intel/Apple Silicon, and Windows x86_64.
 
@@ -63,6 +63,7 @@ Status: foundational capabilities implemented; operational depth remains.
 Implemented:
 - `/livez` and `/readyz` health endpoints.
 - Streaming upstream responses avoid buffering a complete generated response in Core memory; known-length oversized responses are rejected before forwarding, and unknown-length streams are terminated when the configured limit is exceeded.
+- Active-request metrics and request duration accounting remain live through response streaming and are released when the stream completes; Core cancels upstream reads when the downstream response consumer closes.
 - Configured audit paths are checked before serving; inability to open the file fails startup, and runtime write failures are logged.
 - Low-cardinality Prometheus request, response-class, active-request and latency metrics at `/metrics`.
 - Redis-backed shared approval coordination and readiness behavior.
