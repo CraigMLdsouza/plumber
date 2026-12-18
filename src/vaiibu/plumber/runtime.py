@@ -86,30 +86,30 @@ def _validate_scalar_value(field: str, value: Any, type_name: str) -> None:
     if type_name == "string":
         if not isinstance(value, str):
             raise OutputContractError(
-                f"Field '{field}' must be string, got {type(value).__name__}: {repr(value)}"
+                f"Field '{field}' must be string, got {type(value).__name__}"
             )
     elif type_name == "integer":
         # bool is a subclass of int in Python — reject it explicitly
         if isinstance(value, bool) or not isinstance(value, int):
             raise OutputContractError(
-                f"Field '{field}' must be integer, got {type(value).__name__}: {repr(value)}"
+                f"Field '{field}' must be integer, got {type(value).__name__}"
             )
     elif type_name == "float":
         # Strict: model must emit a JSON float. int is a different type — reject it.
         # NaN/Infinity are not valid JSON numbers and are rejected explicitly.
         if isinstance(value, bool) or not isinstance(value, float):
             raise OutputContractError(
-                f"Field '{field}' must be float, got {type(value).__name__}: {repr(value)}"
+                f"Field '{field}' must be float, got {type(value).__name__}"
             )
         if math.isnan(value) or math.isinf(value):
             raise OutputContractError(
-                f"Field '{field}' must be a finite float, got {repr(value)}"
+                f"Field '{field}' must be a finite float"
             )
     elif type_name == "boolean":
         if not isinstance(value, bool):
             raise OutputContractError(
                 f"Field '{field}' must be boolean (true/false), "
-                f"got {type(value).__name__}: {repr(value)}"
+                f"got {type(value).__name__}"
             )
     elif type_name == "datetime":
         # Accepted formats (documented contract):
@@ -121,13 +121,13 @@ def _validate_scalar_value(field: str, value: Any, type_name: str) -> None:
         if not isinstance(value, str):
             raise OutputContractError(
                 f"Field '{field}' must be an ISO8601 datetime string, "
-                f"got {type(value).__name__}: {repr(value)}"
+                f"got {type(value).__name__}"
             )
         try:
             parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
         except ValueError:
             raise OutputContractError(
-                f"Field '{field}' value {repr(value)} is not a valid ISO8601 datetime"
+                f"Field '{field}' is not a valid ISO8601 datetime"
             )
         if parsed.tzinfo is not None:
             # Normalise for downstream consumers that compare instants.
@@ -667,7 +667,7 @@ def validate_input(
                 if not isinstance(spec, dict) or not isinstance(spec.get("values"), list):
                     raise BehaviorDefinitionError(f"Input field '{field}' enum spec must define a 'values' list")
                 if value not in spec["values"]:
-                    raise OutputContractError(f"Field '{field}' must be one of: {spec['values']}; got {value!r}")
+                    raise OutputContractError(f"Field '{field}' must be one of the declared enum values")
             elif declared_type == "array":
                 if not isinstance(value, list):
                     raise OutputContractError(f"Field '{field}' must be an array, got {type(value).__name__}")
@@ -1185,7 +1185,7 @@ def validate_output(data: dict, output_schema: dict) -> None:
             allowed = spec["values"]
             if value not in allowed:
                 raise OutputContractError(
-                    f"Field '{key}' has value {repr(value)} "
+                    f"Field '{key}' has a value outside the declared enum "
                     f"but must be one of: {allowed}"
                 )
 
