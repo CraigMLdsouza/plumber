@@ -93,16 +93,53 @@ Set the Core service URL in the Python application:
 PLUMBER_CORE_URL=http://plumber-plumber-core:8080
 ~~~
 
-The Python runtime passes this base URL to Gemini and Ollama provider clients. A behavior can override it with model.base_url. Configure each Core node's upstream URL to the provider origin it serves (Gemini API origin for Gemini, Ollama origin for Ollama). Each Core process currently has one configured upstream_url, so use provider-specific Core services when an app calls multiple provider origins.
+The Python runtime passes this base URL to Gemini and Ollama provider clients. A behavior can override it with model.base_url. For a multi-provider application, set each provider client's base URL to the corresponding path prefix on one Core service (for example, `/openai` or `/anthropic`) and configure `upstream_routes` to map those prefixes to their fixed provider origins.
 
-For non-Python clients, point the provider base URL or MCP server URL at the Core Service. Core preserves request path and query and forwards to its configured upstream.
+For non-Python clients, point the provider base URL or MCP server URL at the Core Service. Core preserves the request path and query unless the selected route explicitly strips its prefix.
+
+## 6a. Multiple upstreams from one Core service
+
+A Core process can route different request path prefixes to independently configured HTTP(S) origins. This avoids running one proxy per model provider or internal service while keeping destinations allow-listed in operator-owned configuration. No request header, query parameter, or body field can set the destination host.
+
+For Helm, put the route list in your values file:
+
+~~~yaml
+config:
+  upstreamUrl: ""
+  upstreamRoutes:
+    - name: openai
+      path_prefix: /openai
+      upstream_url: https://api.openai.com
+      strip_prefix: true
+    - name: anthropic
+      path_prefix: /anthropic
+      upstream_url: https://api.anthropic.com
+      strip_prefix: true
+    - name: internal-tools
+      path_prefix: /internal-tools
+      upstream_url: https://tools.internal.example
+      strip_prefix: false
+~~~
+
+For Compose, ECS, Cloud Run, or Azure, inject `PLUMBER_UPSTREAM_ROUTES` as a JSON array:
+
+~~~bash
+PLUMBER_UPSTREAM_URL=
+PLUMBER_UPSTREAM_ROUTES='[{"name":"openai","path_prefix":"/openai","upstream_url":"https://api.openai.com","strip_prefix":true},{"name":"anthropic","path_prefix":"/anthropic","upstream_url":"https://api.anthropic.com","strip_prefix":true}]'
+~~~
+
+A request to `/openai/v1/chat/completions?stream=true` is sent to the OpenAI origin as `/v1/chat/completions?stream=true`. The most specific matching prefix wins; prefixes match complete path segments. `strip_prefix: false` preserves the incoming path. If `upstreamUrl` / `PLUMBER_UPSTREAM_URL` is also set, it is the fallback for unmatched paths. Without a fallback, an unmatched path returns 404. Policy rules still evaluate the original path.
+
+Use only explicit, trusted HTTP(S) destinations. Keep the Core endpoint private behind an authenticated ingress; forward provider credentials only from your application's trusted secret store. Do not expose Core as a public open proxy.
+
+When `audit_path` is configured, Core fails startup if that path cannot be opened. Runtime write errors are logged. Local JSONL records remain node-local and are not a tamper-evident ledger; send them to an approved external audit/logging system with retention and access controls when required.
 
 ## 7. Production checklist
 
 - Terminate external TLS at an approved ingress/load balancer; keep Core on a private network.
 - For signed tenant identity, set `PLUMBER_TENANT_IDENTITY_REQUIRED=true`, configure the pinned 32-byte Ed25519 public key as 64 hex characters in `PLUMBER_TENANT_IDENTITY_PUBLIC_KEY`, and keep the matching private key only at the trusted ingress. The ingress must strip client-supplied Plumber identity headers before signing. In this mode Core ignores legacy `X-Tenant-ID` and `?tenant=` values and rejects unsigned, expired and replayed assertions.
 - When signed tenant identity is disabled, treat `X-Tenant-ID` and `?tenant=` as untrusted hints only. The trusted ingress must overwrite them from its authenticated identity.
-- Set PLUMBER_ENV=production. Core refuses to start without PLUMBER_UPSTREAM_URL, rejects unauthenticated admin mode, and requires HTTPS plus a node token when Cloud sync is configured.
+- Set PLUMBER_ENV=production. Core refuses to start without PLUMBER_UPSTREAM_URL or PLUMBER_UPSTREAM_ROUTES, rejects unauthenticated admin mode, and requires HTTPS plus a node token when Cloud sync is configured.
 - Use PLUMBER_ADMIN_TOKEN from a secret manager.
 - When Cloud sync is enabled in production, use HTTPS and a node token. mTLS is available through certificate/key/CA file settings.
 - Enable `PLUMBER_REQUIRE_SIGNED_POLICIES=true` after the policy publisher is signing with Ed25519, and pin the publisher's 32-byte public key in `PLUMBER_CLOUD_POLICY_PUBLIC_KEY`. Keep the private signing key in a dedicated secret manager or signing service; never on Core nodes.
