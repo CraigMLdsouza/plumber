@@ -591,3 +591,15 @@ def test_health_claim_contract_handles_raw_na_sentinel_and_reason_enum():
     invalid_reason["rejection_reason"] = "Unlisted_Reason"
     with pytest.raises(InputContractError, match="declared enum"):
         validator.validate(invalid_reason)
+
+
+
+def test_both_vehicle_and_health_insurance_contracts_lint_as_reusable_resources():
+    lint_contract("insurance_claims.v1")
+    lint_behavior("insurance_claim_triage.v1")
+    vehicle_contract = load_contract("insurance_claims.v1")
+    schema = vehicle_contract["input"]["schema"]
+    assert "None" in schema["authorities_contacted"]["values"]
+    assert schema["collision_type"]["missing_values"] == ["?"]
+    assert schema["property_damage"]["missing_values"] == ["?"]
+    assert schema["police_report_available"]["missing_values"] == ["?"]
