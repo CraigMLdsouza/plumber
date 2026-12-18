@@ -38,6 +38,7 @@ def test_bundled_behavior_can_be_linted():
 
 def test_reusable_contract_is_packaged_and_lints():
     assert "health_insurance_claims.v1" in plumber.CONTRACTS
+    assert "insurance_claims.v1" in plumber.CONTRACTS
     plumber.lint_contract("health_insurance_claims.v1")
     plumber.lint_behavior("health_claim_status_echo.v1")
 
