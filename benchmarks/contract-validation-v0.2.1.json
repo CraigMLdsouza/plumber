@@ -1,0 +1,70 @@
+{
+  "benchmark": "Plumber v0.2.1 reusable-contract validation",
+  "status": "pass",
+  "contract": "health_insurance_claims.v1",
+  "dataset": {
+    "rows": 15000,
+    "columns": 58,
+    "distribution": "Local synthetic health-claims CSV; original file is not published in the repository."
+  },
+  "outcome": {
+    "accepted_rows": 15000,
+    "rejected_rows": 0,
+    "model_calls": 0,
+    "missing_rejection_reason_markers_handled": 7405
+  },
+  "performance": {
+    "environment": {
+      "python": "3.13.5",
+      "platform": "Linux",
+      "architecture": "x86_64"
+    },
+    "elapsed_seconds": 2.179,
+    "rows_per_second": 6883.91,
+    "validator_latency_ms": {
+      "p50": 0.1184,
+      "p95": 0.2034,
+      "p99": 0.3342
+    },
+    "definitions": {
+      "rows_per_second": "Includes CSV parsing and contract validation.",
+      "validator_latency_ms": "Measures ContractValidator.validate after the CSV reader has produced a row."
+    }
+  },
+  "ci_evidence": {
+    "workflow_run": "https://github.com/CraigMLdsouza/plumber/actions/runs/50348444091",
+    "python_runtime_harness": {
+      "passed": 214,
+      "failed": 0,
+      "errors": 0
+    },
+    "pytest": {
+      "passed": 59,
+      "failed": 0
+    },
+    "rust_tests": {
+      "passed": 39,
+      "failed": 0
+    },
+    "platform_core_builds": {
+      "passed": 4,
+      "targets": [
+        "x86_64-unknown-linux-gnu",
+        "aarch64-unknown-linux-gnu",
+        "x86_64-apple-darwin",
+        "x86_64-pc-windows-msvc"
+      ]
+    },
+    "python_wheel": "Built, twine-checked, namespace-checked, installed in the CI runner, and exercised with plumber list and plumber lint summarize_ticket.",
+    "pypi": "Trusted publishing completed successfully. Wheel and sdist uploads returned HTTP 200."
+  },
+  "benchmark_methodology": {
+    "source": "The reusable-contract functions from Plumber's v0.2.1 runtime source, exercised through a local source-snapshot parity harness.",
+    "package_installation": "The benchmark environment could not resolve PyPI DNS, so the published wheel was not independently installed in the local benchmark process. The full release CI separately built and installed the wheel and ran package smoke tests.",
+    "privacy": "No CSV rows, claimant fields, identifiers, or file bytes are included in this report.",
+    "caveats": [
+      "A single machine and one synthetic dataset are not a cross-platform performance guarantee.",
+      "The dataset contract checks shape and internal arithmetic; it is not a claims adjudication, fraud, legal, or clinical decision system."
+    ]
+  }
+}
