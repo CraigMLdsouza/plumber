@@ -9,6 +9,7 @@ mod cloud;
 mod config;
 mod hitl;
 mod mcp;
+mod metrics;
 mod proxy;
 mod schema;
 mod state;
@@ -78,6 +79,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let audit = audit::AuditLog::new(node_id.clone(), cfg.audit_path.as_deref());
     let approvals = Arc::new(hitl::ApprovalRegistry::new(cfg.hitl_ttl_seconds));
     let credentials = Arc::new(proxy::CredentialStats::default());
+    let metrics = Arc::new(metrics::Metrics::default());
     let rules = Arc::new(TokioRwLock::new(cfg.rules.clone()));
 
     // Always sweep expired HITL approvals, even in local-only mode (no cloud sync).
@@ -124,6 +126,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         audit: audit.clone(),
         approvals: approvals.clone(),
         credentials: credentials.clone(),
+        metrics: metrics.clone(),
         http,
     });
 
@@ -149,6 +152,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/healthz", axum::routing::get(|| async { axum::http::StatusCode::NO_CONTENT }))
         .route("/livez", axum::routing::get(|| async { axum::http::StatusCode::NO_CONTENT }))
         .route("/readyz", axum::routing::get(readiness))
+        .route("/metrics", axum::routing::get(metrics_export))
         .route("/admin/approvals", axum::routing::get(admin_list_approvals))
         .route(
             "/admin/approvals/{id}",
@@ -225,6 +229,18 @@ async fn readiness(
     } else {
         axum::http::StatusCode::SERVICE_UNAVAILABLE
     }
+}
+
+/// Prometheus text exposition. Scrape through the private Core service only.
+async fn metrics_export(
+    axum::extract::State(state): axum::extract::State<Arc<proxy::AppState>>,
+) -> axum::response::Response {
+    let mut response = axum::response::Response::new(axum::body::Body::from(state.metrics.render()));
+    response.headers_mut().insert(
+        axum::http::header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static("text/plain; version=0.0.4; charset=utf-8"),
+    );
+    response
 }
 
 /// Enforce the admin-API auth policy. Returns Ok when the caller may proceed.

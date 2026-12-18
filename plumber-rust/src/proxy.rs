@@ -18,6 +18,7 @@ use crate::audit::{AuditEvent, AuditLog};
 use crate::config::{Config, Rule, RuleAction};
 use crate::hitl::{ApprovalRegistry, Decision};
 use crate::mcp;
+use crate::metrics::Metrics;
 use crate::state::StateStore;
 use axum::{
     body::Body,
@@ -69,6 +70,7 @@ pub struct AppState {
     pub audit: AuditLog,
     pub approvals: Arc<ApprovalRegistry>,
     pub credentials: Arc<CredentialStats>,
+    pub metrics: Arc<Metrics>,
     pub http: reqwest::Client,
     // Global rate-cap counters reuse the state store with a synthetic rule id.
 }
@@ -123,8 +125,14 @@ fn audit_event(
     });
 }
 
+fn track_response(state: &AppState, response: Response<Body>) -> Response<Body> {
+    state.metrics.record_response(response.status());
+    response
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn handle_proxy(State(state): State<Arc<AppState>>, req: Request) -> Response<Body> {
+    let _request_guard = state.metrics.start_request();
     let started = Instant::now();
     let request_id = uuid::Uuid::new_v4().to_string();
     let method = req.method().clone();
@@ -141,8 +149,8 @@ pub async fn handle_proxy(State(state): State<Arc<AppState>>, req: Request) -> R
             audit_event(&state, &tenant, &request_id, &path, method.as_str(), &None,
                 "block", vec!["__body_limit__".into()],
                 vec![format!("request body exceeds {} bytes", state.cfg.max_body_bytes)], started);
-            return json_response(StatusCode::PAYLOAD_TOO_LARGE, &format!(
-                r#"{{"error":"payload_too_large","limit_bytes":{}}}"#, state.cfg.max_body_bytes));
+            return track_response(&state, json_response(StatusCode::PAYLOAD_TOO_LARGE, &format!(
+                r#"{{"error":"payload_too_large","limit_bytes":{}}}"#, state.cfg.max_body_bytes)));
         }
     };
 
@@ -156,14 +164,14 @@ pub async fn handle_proxy(State(state): State<Arc<AppState>>, req: Request) -> R
             Ok(false) => {
                 audit_event(&state, &tenant, &request_id, &path, method.as_str(), &None,
                     "block", vec![RATE_RULE.into()], vec!["per-tenant rate limit exceeded".into()], started);
-                return json_response(StatusCode::TOO_MANY_REQUESTS, r#"{"error":"rate_limited"}"#);
+                return track_response(&state, json_response(StatusCode::TOO_MANY_REQUESTS, r#"{"error":"rate_limited"}"#));
             }
             Err(error) => {
                 tracing::error!(%error, "shared state backend unavailable during global rate-limit check");
                 audit_event(&state, &tenant, &request_id, &path, method.as_str(), &None,
                     "state-backend-error", vec![RATE_RULE.into()], vec!["shared state backend unavailable".into()], started);
                 if state.cfg.fail_closed {
-                    return json_response(StatusCode::SERVICE_UNAVAILABLE, r#"{"error":"policy_state_unavailable"}"#);
+                    return track_response(&state, json_response(StatusCode::SERVICE_UNAVAILABLE, r#"{"error":"policy_state_unavailable"}"#));
                 }
             }
         }
@@ -173,10 +181,11 @@ pub async fn handle_proxy(State(state): State<Arc<AppState>>, req: Request) -> R
     let tool_name: Option<String> = tool_call.as_ref().map(|(n, _)| n.clone());
     let halted = evaluate_rules(&state, &tenant, &path, tool_call.as_ref(), &body_bytes, &request_id, started).await;
     if let Some(resp) = halted {
-        return resp;
+        return track_response(&state, resp);
     }
 
-    forward(&state, &tenant, &request_id, method, uri, headers, body_bytes, tool_name, started).await
+    let response = forward(&state, &tenant, &request_id, method, uri, headers, body_bytes, tool_name, started).await;
+    track_response(&state, response)
 }
 
 /// Returns Some(response) when the request must NOT be forwarded.

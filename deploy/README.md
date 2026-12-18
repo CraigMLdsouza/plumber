@@ -133,7 +133,30 @@ The signed message is domain-separated with `plumber-policy-bundle:v1\0`, follow
 
 For rollout compatibility, strict verification is opt-in in this release. With strict mode disabled and no pinned public key, a legacy SHA-256 bundle digest is still accepted as an integrity check only; it does **not** authenticate the publisher. When a pinned public key is configured, a valid Ed25519 signature is required for every bundle. When strict mode is enabled, unsigned or legacy-digest-only bundles are rejected.
 
-## 10. Configuration environment variables
+## 10. Prometheus metrics
+
+Core exposes Prometheus text exposition at `GET /metrics` on the same listener as the proxy. The initial metrics are deliberately low-cardinality:
+
+- `plumber_http_requests_total`
+- `plumber_http_active_requests`
+- `plumber_http_responses_total{status_class="2xx|3xx|4xx|5xx|other"}`
+- `plumber_http_request_duration_milliseconds` histogram
+
+No tenant IDs, request paths, model names, MCP tool names, prompts or payload fields are emitted as labels. Scrape the endpoint from a private network only; do not expose it on a public ingress.
+
+Example Prometheus scrape configuration:
+
+~~~yaml
+scrape_configs:
+  - job_name: plumber-core
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["plumber-core:8080"]
+~~~
+
+This first exporter is intended to establish a stable basic scrape surface. Upstream-specific latency/error metrics, policy decision counters, Redis health counters, OpenTelemetry tracing and dashboards remain follow-up work.
+
+## 11. Configuration environment variables
 
 Environment variables override YAML settings:
 
