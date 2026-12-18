@@ -354,7 +354,7 @@ GitHub Actions tests Python 3.10–3.13 and builds/tests the Rust Core. Tagging 
 ## Documentation and benchmark
 
 - **Online documentation:** https://vaiibu.vercel.app/plumber
-- **Release candidate:** [Plumber v0.2.2](https://github.com/CraigMLdsouza/plumber/releases/tag/v0.2.2) (merged to `main`; publication is pending the `v0.2.2` tag)
+- **Release candidate:** Plumber v0.2.2 (merged to `main`; GitHub/PyPI/GHCR publication is pending the `v0.2.2` tag)
 - **Latest published release:** v0.2.1
 - **Reproducible benchmarks:** see [benchmarks/README.md](benchmarks/README.md) and [benchmarks/contract_benchmark.py](benchmarks/contract_benchmark.py).
 
