@@ -15,10 +15,10 @@ from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
 
-from vaiibu.plumber import InputContractError, run_behavior
+from vaiibu.plumber import ContractValidator, InputContractError
 
 
-BEHAVIOR = "insurance_claim_triage.v1"
+CONTRACT = "insurance_claims.v1"
 
 
 def main() -> int:
@@ -34,6 +34,7 @@ def main() -> int:
     if not args.csv_path.is_file():
         parser.error(f"CSV file not found: {args.csv_path}")
 
+    validator = ContractValidator(CONTRACT)
     total = 0
     accepted = 0
     rejected = []
@@ -41,8 +42,9 @@ def main() -> int:
         "ignored_fields": Counter(),
         "missing_fields": Counter(),
         "coerced_fields": Counter(),
+        "aliased_fields": Counter(),
+        "normalized_fields": Counter(),
     }
-    output_bands = Counter()
 
     with args.csv_path.open("r", encoding="utf-8-sig", newline="") as handle:
         reader = csv.DictReader(handle)
@@ -56,15 +58,14 @@ def main() -> int:
                 # Suppress per-row logs in this batch harness; no payload values
                 # are printed or persisted by this script.
                 with redirect_stdout(StringIO()):
-                    result, trace = run_behavior(BEHAVIOR, row)
+                    _, handling = validator.validate(row)
                 accepted += 1
-                output_bands[result["severity_band"]] += 1
                 for key in handling_counts:
-                    handling_counts[key].update(trace["input_handling"][key])
+                    handling_counts[key].update(handling[key])
             except InputContractError as exc:
                 rejected.append((row_number, str(exc)))
 
-    print(f"Behavior: {BEHAVIOR}")
+    print(f"Contract: {CONTRACT}")
     print(f"Rows read: {total}")
     print(f"Accepted: {accepted}")
     print(f"Rejected: {len(rejected)}")
