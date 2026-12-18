@@ -286,6 +286,16 @@ Rust:
 
 GitHub Actions tests Python 3.10–3.13 and builds/tests the Rust Core. Tagging a release as vX.Y.Z builds platform-specific Core archives, publishes SHA256SUMS, creates the GitHub release, and publishes the matching Python distribution to PyPI.
 
+## Documentation and benchmark
+
+- **Online documentation:** https://vaiibu.vercel.app/plumber
+- **Release:** [Plumber v0.2.1](https://github.com/CraigMLdsouza/plumber/releases/tag/v0.2.1)
+- **Reproducible benchmarks:** see [benchmarks/README.md](benchmarks/README.md) and [benchmarks/contract_benchmark.py](benchmarks/contract_benchmark.py).
+
+The v0.2.1 health-claims source-snapshot benchmark validated 15,000 rows across 58 columns with 15,000 accepted and 0 rejected. One local Linux x86_64 / Python 3.13.5 run measured 6,883.91 rows/second including CSV parsing; validator-only p99 was 0.3344 ms. This is one machine-specific source-snapshot measurement, not a cross-platform guarantee or an independent local installation of the PyPI wheel. The private sample CSV is not published.
+
+CI for v0.2.1 reports 214 runtime-harness tests, 59 pytest tests, and 39 Rust tests passed; the four supported Core release targets and PyPI publishing workflow also completed successfully. See the linked Actions run and benchmark report for scope and caveats.
+
 ## Publishing
 
 The standalone Plumber distribution is **vaiibu-plumber**. The Vaiibu umbrella distribution is **vaiibu** and installs Plumber as a dependency. The generic PyPI name **plumber** belongs to an unrelated project.
