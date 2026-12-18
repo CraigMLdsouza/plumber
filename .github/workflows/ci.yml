@@ -106,7 +106,7 @@ jobs:
               names = archive.namelist()
               metadata_path = next(name for name in names if name.endswith(".dist-info/METADATA"))
               metadata = archive.read(metadata_path).decode("utf-8")
-          if "Requires-Dist: vaiibu-plumber>=0.2.0,<0.3.0" not in metadata:
+          if "Requires-Dist: vaiibu-plumber<0.3.0,>=0.2.0" not in metadata:
               raise SystemExit("The Vaiibu umbrella wheel does not depend on Plumber.")
           if any(name.startswith("vaiibu/") for name in names):
               raise SystemExit("The umbrella wheel must not own the shared vaiibu namespace.")
