@@ -2,7 +2,7 @@
 
 This is the working delivery checklist for hardening Plumber Core and Plumber Cloud for real production teams. Keep this file current as milestones are completed. A checklist item is **Done** only when its acceptance test is implemented and passing; manifest examples alone do not count as a provider deployment.
 
-Last updated: 2026-12-19 (Core-side Ed25519 verification added)
+Last updated: 2026-12-19 (Core-side Ed25519 verification and basic Prometheus metrics added)
 
 ## Architecture direction
 
@@ -53,7 +53,8 @@ Existing safeguards: production config checks, admin token authentication, optio
 
 Goal: operate Core under sustained model and tool traffic with usable telemetry and graceful degradation.
 
-- [ ] Add a Prometheus `/metrics` endpoint with bounded-cardinality request, upstream, policy and backend metrics.
+- [x] Add a basic Prometheus `/metrics` endpoint with bounded-cardinality request totals, response classes, active requests and latency histogram.
+- [ ] Extend metrics with upstream/policy/backend health and decision counters, then publish dashboards and alerts.
 - [ ] Add OpenTelemetry traces and propagation across inbound request, policy evaluation and upstream call.
 - [ ] Add opt-in GenAI usage telemetry (provider/model, latency, status and token usage when reliably available); never collect prompts or tool arguments.
 - [ ] Implement SSE and token-streaming passthrough with bounded streaming limits and cancellation propagation.
