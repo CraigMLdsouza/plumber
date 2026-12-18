@@ -101,7 +101,9 @@ fn read_private_key(path: &Path) -> Result<Ed25519KeyPair, Box<dyn std::error::E
         }
     }
     let bytes = fs::read(path)?;
-    Ok(Ed25519KeyPair::from_pkcs8(&bytes)?)
+    Ed25519KeyPair::from_pkcs8(&bytes).map_err(|_| {
+        std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid Ed25519 PKCS#8 private key").into()
+    })
 }
 
 fn read_bundle(path: &Path) -> Result<PolicyBundle, Box<dyn std::error::Error>> {
@@ -141,8 +143,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if private_key == public_keys || private_key.exists() || public_keys.exists() {
                 return Err("private key and public keyring must be different, new file paths".into());
             }
-            let pkcs8 = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new())?;
-            let pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref())?;
+            let pkcs8 = Ed25519KeyPair::generate_pkcs8(&SystemRandom::new())
+                .map_err(|_| std::io::Error::other("secure Ed25519 key generation failed"))?;
+            let pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).map_err(|_| {
+                std::io::Error::new(std::io::ErrorKind::InvalidData, "generated invalid Ed25519 PKCS#8 key")
+            })?;
             let public_hex = hex::encode(pair.public_key().as_ref());
             let keyring = HashMap::from([(key_id.clone(), public_hex.clone())]);
             let json = serde_json::to_vec_pretty(&keyring)?;
