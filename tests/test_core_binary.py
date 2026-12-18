@@ -112,7 +112,19 @@ def test_default_config_is_added_only_when_not_supplied():
 
 
 def test_package_core_version_is_explicit():
-    assert CORE_VERSION == "0.2.0"
+    import re
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    python_version = re.search(
+        r'(?m)^version = "([^"]+)"',
+        (root / "pyproject.toml").read_text(encoding="utf-8"),
+    ).group(1)
+    rust_version = re.search(
+        r'(?m)^version = "([^"]+)"',
+        (root / "plumber-rust" / "Cargo.toml").read_text(encoding="utf-8"),
+    ).group(1)
+    assert CORE_VERSION == python_version == rust_version
 
 
 def test_rust_tar_extraction_never_extracts_unrelated_files(tmp_path):
