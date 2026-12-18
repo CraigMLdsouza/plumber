@@ -1,0 +1,59 @@
+# Copy this file to your project's contracts/<name>.v1.yaml.
+name: order_record.v1
+version: "1.0.0"
+description: Reusable input boundary for an order-record source.
+
+input:
+  # Strict by default; use ignore only when dropping unknown source columns is intended.
+  extra_fields: reject
+
+  # Canonical field names map incoming aliases to the same validated field.
+  schema:
+    order_id:
+      type: string
+      aliases: [legacy_order_no]
+      strip: true
+      pattern: "[A-Z]{2}-[0-9]{6}"
+    status:
+      type: enum
+      values: [open, fulfilled, cancelled]
+      strip: true
+      lowercase: true
+    quantity: {type: integer, coerce: true, minimum: 1}
+    unit_price: {type: float, coerce: true, minimum: 0}
+    active: {type: boolean, coerce: true}
+    optional_reference:
+      type: string
+      optional: true
+      missing_values: ["", "N/A", null]
+      max_length: 120
+
+  validation:
+    compare:
+      - left: quantity
+        operator: gte
+        right: quantity
+    ratio_equals:
+      - field: discount_pct
+        numerator: discount_amount
+        denominator: list_amount
+        multiplier: 100
+        tolerance: 0.01
+    required_if:
+      - field: optional_reference
+        when_field: status
+        equals: fulfilled
+    forbidden_if:
+      - field: optional_reference
+        when_field: status
+        equals: cancelled
+
+# A behavior references this reusable contract; it owns the output contract
+# and execution policy:
+#
+# name: summarize_order.v1
+# contract: order_record.v1
+# model: {provider: ollama, name: llama3}
+# output:
+#   schema:
+#     summary: string
