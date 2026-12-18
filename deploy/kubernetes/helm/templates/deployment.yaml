@@ -10,6 +10,9 @@
 {{- if and .Values.tenantIdentityRequired (not .Values.config.tenantIdentityPublicKey) }}
 {{- fail "config.tenantIdentityPublicKey is required when tenantIdentityRequired is true" }}
 {{- end }}
+{{- if and .Values.config.requireSignedPolicies (not .Values.config.cloudPolicyPublicKey) (empty .Values.config.cloudPolicyPublicKeys) }}
+{{- fail "config.cloudPolicyPublicKey or config.cloudPolicyPublicKeys is required when requireSignedPolicies is true" }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
