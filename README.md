@@ -233,7 +233,7 @@ lint_contract("orders.v1")
 prepared_record, handling = validate_contract("orders.v1", row_dict)
 ```
 
-`validate_contract` returns a copied, prepared record and field-name-only handling metadata. It never modifies the supplied input mapping.
+`validate_contract` returns a copied, prepared record and field-name-only handling metadata. It never modifies the supplied input mapping. For batch processing, create a `ContractValidator` once and call `.validate(row)` for each record; this loads and lints the contract only once.
 
 ##### Starter and full examples
 
