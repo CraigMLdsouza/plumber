@@ -58,6 +58,7 @@ fn as_f64(n: &Number) -> Option<f64> {
     n.as_f64()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn validate_at(
     root: &Value,
     schema: &Value,
@@ -257,7 +258,7 @@ fn validate_at(
                 Value::Bool(false) => {
                     let extra: Vec<&String> = map
                         .keys()
-                        .filter(|k| props.map_or(true, |p| !p.contains_key(*k)))
+                        .filter(|k| props.is_none_or(|p| !p.contains_key(*k)))
                         .collect();
                     for k in extra {
                         errors.push(format!("{path}: additional property '{k}' is not allowed"));
@@ -266,7 +267,7 @@ fn validate_at(
                 Value::Bool(true) => { /* allow */ }
                 ap_schema @ Value::Object(_) => {
                     for (k, v) in map.iter() {
-                        if props.map_or(false, |p| p.contains_key(k)) {
+                        if props.is_some_and(|p| p.contains_key(k)) {
                             continue;
                         }
                         validate_at(root, ap_schema, v, &format!("{path}.{k}"), errors, depth + 1, ref_stack);

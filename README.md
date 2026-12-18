@@ -1,101 +1,166 @@
-# Plumber
+# Plumber by Vaiibu
 
-Plumber is a deterministic, contract-enforced execution runtime for LLM-backed data transforms.
+**Deterministic governance for AI agent workflows.**
 
-An LLM is treated as an untrusted component. The runtime enforces the contract: strict input/output schemas, deterministic normalization/validation, auditable traces, and explicit failure on malformed model output.
+Plumber is a Vaiibu product: a contract and policy enforcement layer for AI-powered systems. It treats model output as untrusted, validates data at system boundaries, and provides an out-of-process Rust proxy for governing HTTP and MCP tool traffic.
 
-This repository contains two components:
+The product has two coordinated components:
 
-- **Plumber (Python runtime)** — `app.py` + behavior contracts in `behaviors/*.yaml`. Runs a named behavior against JSON input and returns a schema-validated result (or a typed error).
-- **Plumber Core (Rust proxy)** — `plumber-rust/` (`plumber-core`). An out-of-process HTTP/MCP governance proxy that enforces schema/state/rate/approval rules before forwarding traffic to an upstream.
+- **Plumber Python SDK** — behavior contracts, strict input/output validation, deterministic normalization, optional Gemini/Ollama execution, trace metadata, and a managed launcher for Plumber Core.
+- **Plumber Core** — a standalone Rust HTTP/MCP governance proxy with fail-closed policy enforcement, schema rules, rate limits, stateful caps, approvals and audit logging.
 
-## Python runtime
+The Python package is the user-facing installation. It obtains the matching Rust executable automatically the first time Core is needed.
 
-### Requirements
+## Install
 
-- Python 3.10+
-- `pyyaml`
+    python -m pip install vaiibu-plumber
 
-Install:
+The distribution installs the Python SDK and plumber command. It does not run a network installer during pip install. On first use of a Core command, Plumber downloads the matching platform binary from the corresponding GitHub release, verifies it against that release's SHA-256 manifest, and caches it in the current user's application cache. This avoids unsupported or unreliable pip post-install hooks.
 
-```bash
-pip install pyyaml
-```
+Install the binary proactively:
 
-### Run
+    plumber install-core
 
-```bash
-# Run the default sample behavior
-python app.py
+Or let the first Core operation install it automatically:
 
-# Lint a behavior contract (no model call)
-python app.py lint summarize_ticket
+    plumber core --listen 127.0.0.1:8080 --upstream http://127.0.0.1:9000
 
-# Show the rendered prompt for a behavior (no model call)
-python app.py simulate summarize_ticket
+The first Core invocation requires network access to GitHub Releases. Subsequent invocations use the cached executable. The Python package and Rust executable share one version; the launcher will not silently switch to an unrelated latest binary.
 
-# Diff two behavior contracts
-python app.py diff summarize_ticket summarize_ticket.v2
-```
+### Supported prebuilt Core platforms
 
-### Behavior contracts
+- Linux x86_64 and aarch64 (glibc)
+- macOS Intel (x86_64) and Apple Silicon (arm64)
+- Windows x86_64
 
-Behaviors live in `behaviors/<name>.yaml`. A behavior defines the execution contract:
+Alpine/musl Linux, Windows ARM64 and other targets are not covered by the published binaries. Build Core from source for unsupported environments, or set VAIIBU_PLUMBER_CORE_PATH to an executable you manage.
 
-- `name`
-- `model` — `provider` (`ollama` or `gemini`), model name, temperature
-- `input.schema` — strict required input fields
-- `output.schema` — strict typed output fields (`string`, `integer`, `float`, `boolean`, `datetime`, `enum`, `array`; fields may be `optional`)
-- `validation` — rule checks (e.g. `max_length`, `required_keywords`, `forbidden_values`)
-- `normalization` — deterministic post-processing (e.g. `lowercase`, `strip`)
-- `missing` / `defaults` — missing-field strategy (`reject` / `null` / `default`) and default values
-- `short_circuit` (optional, contract-driven) — deterministic return for tiny/empty inputs:
-  - `enabled`, `min_input_length`, `field` (optional), `output` (must satisfy the output schema)
-- `deterministic` (optional, contract-driven) — rule-based pre-classification (keyword rules) that returns a schema-valid output without calling the model when a confident match exists
+The cached binary can be overridden explicitly:
 
-All model output is parsed as JSON, repaired minimally (whitespace/enum case/boolean-like strings), then strictly validated against the contract. Contract violations raise typed errors (`BehaviorDefinitionError`, `InputContractError`, `OutputContractError`, `ValidationRuleError`, `ModelExecutionError`).
+    # Linux/macOS
+    export VAIIBU_PLUMBER_CORE_PATH=/opt/plumber/bin/plumber-core
 
-### Library usage
+    # PowerShell
+    $env:VAIIBU_PLUMBER_CORE_PATH = "C:\tools\plumber-core.exe"
 
-```python
-from app import run_behavior
+## Python SDK
 
-result, trace = run_behavior("summarize_ticket", {"ticket_text": "User cannot log in."})
-```
+Install only the model provider used by your behavior definitions:
+
+    python -m pip install "vaiibu-plumber[gemini]"
+    # or
+    python -m pip install "vaiibu-plumber[ollama]"
+
+List bundled behavior contracts:
+
+    plumber list
+
+Validate a contract without making a model call:
+
+    plumber lint summarize_ticket
+
+Preview the prompt generated from a contract:
+
+    plumber simulate summarize_ticket
+
+Execute a behavior using JSON:
+
+    plumber run summarize_ticket --input '{"ticket_text":"Customer cannot log in."}'
+
+Or pass a JSON file:
+
+    plumber run summarize_ticket --input @ticket.json
+
+Python API:
+
+    from vaiibu import run_behavior
+
+    result, trace = run_behavior(
+        "summarize_ticket",
+        {"ticket_text": "Customer cannot log in."},
+    )
+
+### Launching Plumber Core from Python
+
+    from vaiibu import start_core
+
+    # Downloads and verifies the matching Core binary on first use.
+    proxy = start_core([
+        "--listen", "127.0.0.1:8080",
+        "--upstream", "http://127.0.0.1:9000",
+    ])
+
+    # Later, when your application is shutting down:
+    proxy.terminate()
+    proxy.wait(timeout=10)
+
+Use run_core([...]) when the Python process should wait for Core to exit. Use get_core_binary() to obtain the managed executable path.
+
+Model-backed behavior execution requires the provider configured by the behavior. Gemini requires GEMINI_API_KEY; Ollama requires a reachable local Ollama service and the optional ollama extra. Contract linting and prompt simulation do not require model credentials.
+
+Built-in contracts are packaged under vaiibu/behaviors/. For custom contracts, place YAML files in a behaviors/ directory relative to the working directory. The runtime checks packaged contracts first and then the working-directory directory.
 
 ## Plumber Core (Rust proxy)
 
-`plumber-core` is a local, zero-registration governance proxy. It validates/limits MCP tool calls (and can proxy plain HTTP) before forwarding to an upstream.
+The Python package manages the executable, but Core remains an independent out-of-process service. You can also build it from source:
 
-### Build
+    cd plumber-rust
+    cargo build --locked --release
 
-```bash
-cd plumber-rust
-cargo build --release
-# binary: target/release/plumber-core
-```
+The packaged default config binds to loopback and points to a local upstream at 127.0.0.1:9000. It includes sample payment schema/rate-cap rules and a database-write human-approval rule to demonstrate policy enforcement. Replace these sample rules and the upstream address with your own before routing real traffic; the sample configuration is not a production policy.
 
-### Run
+### Production deployment checklist
 
-```bash
-cd plumber-rust
-./target/release/plumber-core --config configs/default.yaml --upstream http://127.0.0.1:9000
-```
+- Put the proxy behind a trusted ingress or private network boundary. The proxy does not authenticate arbitrary data-plane callers itself.
+- Treat x-tenant-id and the tenant query parameter as untrusted input. Strip caller-supplied values at the ingress and inject the tenant ID from authenticated identity context.
+- Configure a strong admin token with PLUMBER_ADMIN_TOKEN. Never enable unauthenticated admin access in production.
+- Terminate TLS at a trusted ingress when traffic crosses an untrusted network.
+- Treat stateful and rate-limit counters as local to one Core process; they reset on restart and are not shared across replicas.
+- Restrict access to audit logs and define retention/rotation. The current JSONL audit file is append-oriented, not a cryptographically tamper-evident ledger.
+- Store cloud and upstream credentials in a secret manager, not in source control.
+- Load-test with representative upstream latency and payload sizes before production rollout.
 
-Key config (`plumber-rust/configs/default.yaml`): `listen`, `upstream_url`, `fail_closed`, per-tenant `rate_limit_per_minute`, `max_body_bytes`, rules (schema validation, stateful caps, `require-approval`), and optional cloud sync / HITL settings. See `plumber-rust/src/config.rs` for the full schema.
+The packaged default YAML is for local development, not a production configuration. Review plumber-rust/src/config.rs for all supported settings.
 
-## Tests
+## Development
 
-```bash
-# Python runtime tests
-python test.py
+Python:
 
-# Rust tests
-cd plumber-rust && cargo test
-```
+    python -m pip install -e ".[dev]"
+    python test.py
+    python -m pytest tests
+    python -m build
+    python -m twine check dist/*
 
-## Notes
+Rust:
 
-- `benchmarks/bench.py` and `examples/` contain runnable local demos for the Rust proxy.
-- `plumber_leads.py` is a small batch example that scores `leads.csv` through the `triage_lead` behavior.
-- No secrets are required for lint/simulate/tests. Model-backed runs require the configured provider (e.g. a local Ollama model, or `GEMINI_API_KEY` for Gemini).
+    cd plumber-rust
+    cargo fmt --all
+    cargo clippy --locked --all-targets --all-features
+    cargo test --locked --all-targets
+    cargo build --locked --release
+
+GitHub Actions tests Python 3.10–3.13 and builds/tests the Rust Core. Tagging a release as vX.Y.Z builds platform-specific Core archives, publishes SHA256SUMS, creates the GitHub release, and publishes the matching Python distribution to PyPI.
+
+## Publishing
+
+The PyPI distribution name is **vaiibu-plumber**. The generic PyPI name **plumber** belongs to an unrelated project.
+
+Before the first release, configure a PyPI Trusted Publisher for:
+
+- Owner: CraigMLdsouza
+- Repository: plumber
+- Workflow: .github/workflows/release.yml
+- Environment: pypi
+
+Then push a version tag matching the Python and Cargo versions, for example v0.2.0. The release workflow builds and validates the Python distribution and all Core binaries before creating the GitHub release. It then attaches the binaries with a SHA256 manifest and publishes the Python wheel and source distribution to PyPI. A missing or mismatched release asset causes the Python launcher to fail clearly rather than substituting an incompatible binary.
+
+## Security notes
+
+The SDK verifies release archive hashes against SHA256SUMS before extraction. This detects corruption and mismatched assets; it is not an independent signature and depends on the integrity of the GitHub release process. The current cloud policy bundle SHA-256 field is also an integrity check, not an authenticated cryptographic signature. Do not describe it as signed policy provenance.
+
+See SECURITY.md for deployment and vulnerability-reporting details.
+
+## License
+
+AGPL-3.0-only. See LICENSE.

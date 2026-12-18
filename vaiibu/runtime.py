@@ -191,7 +191,10 @@ def _write_failure_log(name: str, model_cfg: dict, err: Exception, raw: str | No
         "---\n"
     )
     with _FAILURE_LOG_LOCK:
-        with open("failures.log", "a", encoding="utf-8") as fh:
+        # Keep runtime diagnostics in the caller's working directory. Do not
+        # write into site-packages, which may be read-only in containers.
+        log_path = Path.cwd() / "failures.log"
+        with log_path.open("a", encoding="utf-8") as fh:
             fh.write(record)
 
 
@@ -213,22 +216,16 @@ def load_behavior_raw(name: str) -> dict:
         raise BehaviorDefinitionError(
             f"Invalid behavior name {name!r}: must be a plain file stem (no path separators)"
         )
-    # First try the package-private behaviors directory (for installed wheels).
-    # Fall back to CWD behaviors/ for repo-development ergonomics.
+    # Prefer packaged, versioned contracts. Allow a project-local behaviors/
+    # directory as an explicit override/fallback for user-defined contracts.
     pkg_behaviors = Path(__file__).parent / "behaviors"
-    path = pkg_behaviors / f"{name}.yaml"
-    if not path.exists():
-        path = Path("behaviors") / f"{name}.yaml"
-    if not path.exists():
+    packaged_path = pkg_behaviors / f"{name}.yaml"
+    local_path = Path.cwd() / "behaviors" / f"{name}.yaml"
+    path = packaged_path if packaged_path.is_file() else local_path
+    if not path.is_file():
         raise BehaviorDefinitionError(
-            f"Behavior file not found: {path}\n"
-            f"  Create it at: behaviors/{name}.yaml (CWD) "
-            f"or inside the package directory."
-        )
-    if not path.exists():
-        raise BehaviorDefinitionError(
-            f"Behavior file not found: {path}\n"
-            f"  Create it at: behaviors/{name}.yaml"
+            f"Behavior '{name}' was not found in the installed package or "
+            f"the current project's behaviors/ directory."
         )
     raw_bytes = path.read_bytes()
     try:

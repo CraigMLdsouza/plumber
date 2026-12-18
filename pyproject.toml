@@ -1,35 +1,58 @@
 [build-system]
-requires = ["setuptools>=61.0"]
+requires = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "vaiibu"
-version = "0.1.0"
-description = "vaiibu - deterministic AI execution engine family"
+name = "vaiibu-plumber"
+version = "0.2.0"
+description = "Plumber by Vaiibu: deterministic contracts and governance for AI agent workflows."
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "AGPL-3.0-only" }
-authors = [{ name = "CraigMLdsouza" }]
-keywords = ["llm", "deterministic", "contract", "validation", "plumber", "mcp"]
+license = "AGPL-3.0-only"
+license-files = ["LICENSE"]
+authors = [{ name = "Vaiibu" }]
+maintainers = [{ name = "Craig M. L. Dsouza" }]
+keywords = ["vaiibu", "plumber", "llm", "ai-agents", "contracts", "validation", "mcp", "governance", "policy"]
 classifiers = [
-    "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
-    "Programming Language :: Python :: 3.11",
-    "Programming Language :: Python :: 3.12",
-    "License :: OSI Approved :: GNU Affero General Public License v3",
-    "Operating System :: OS Independent",
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Software Development :: Libraries :: Python Modules",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
-dependencies = [
-    "pyyaml>=6.0",
-]
+dependencies = ["PyYAML>=6.0"]
 
 [project.optional-dependencies]
 gemini = ["google-genai>=1.0"]
 ollama = ["langchain-community>=0.2"]
-dev = ["pytest>=8.0"]
+all = ["google-genai>=1.0", "langchain-community>=0.2"]
+dev = ["pytest>=8.0", "build>=1.2", "twine>=5.0"]
+
+[project.scripts]
+plumber = "vaiibu.cli:main"
+
+[project.urls]
+Repository = "https://github.com/CraigMLdsouza/plumber"
+Issues = "https://github.com/CraigMLdsouza/plumber/issues"
+Changelog = "https://github.com/CraigMLdsouza/plumber/releases"
+PyPI = "https://pypi.org/project/vaiibu-plumber/"
 
 [tool.setuptools]
-packages = ["vaiibu"]
+include-package-data = true
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["vaiibu*"]
+namespaces = true
 
 [tool.setuptools.package-data]
-vaiibu = ["behaviors/*.yaml"]
+vaiibu = ["behaviors/*.yaml", "configs/*.yaml"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
