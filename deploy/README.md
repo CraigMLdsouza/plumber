@@ -293,13 +293,14 @@ Environment variables override YAML settings:
 | PLUMBER_REDIS_URL | Optional Redis/Valkey connection URL; use `rediss://` in production |
 | PLUMBER_SHARED_STATE_REQUIRED | Refuse startup without Redis/Valkey when `true` |
 | PLUMBER_TENANT_IDENTITY_REQUIRED | Require signed Ed25519 tenant assertions; no legacy tenant fallback |
-| PLUMBER_TENANT_IDENTITY_PUBLIC_KEY | Shared ingress/Core Ed25519 private key (minimum 32 bytes; keep in a secret manager) |
+| PLUMBER_TENANT_IDENTITY_PUBLIC_KEY | 32-byte Ed25519 public key as 64 hex characters; keep the matching private key only at trusted ingress |
 | PLUMBER_TENANT_IDENTITY_MAX_SKEW_SECONDS | Allowed timestamp skew (1–600 seconds; default 60) |
 | PLUMBER_CLOUD_URL | Optional Plumber Cloud base URL |
 | PLUMBER_CLOUD_POLL_SECONDS | Policy / telemetry polling interval |
 | PLUMBER_CLOUD_NODE_TOKEN | Per-node Cloud token |
-| PLUMBER_CLOUD_POLICY_PUBLIC_KEY | Pinned Ed25519 public key as 64 hex characters |
-| PLUMBER_REQUIRE_SIGNED_POLICIES | Reject unsigned/legacy bundles unless pinned Ed25519 verification succeeds |
+| PLUMBER_CLOUD_POLICY_PUBLIC_KEY | Legacy V1 pinned Ed25519 public key as 64 hex characters |
+| PLUMBER_CLOUD_POLICY_PUBLIC_KEYS | JSON object mapping V2 publisher key IDs to 32-byte public-key hex values; supports overlapping key rotation |
+| PLUMBER_REQUIRE_SIGNED_POLICIES | Reject unsigned/legacy bundles unless an Ed25519 signature verifies against a trusted key |
 | PLUMBER_CLOUD_CLIENT_CERT_PEM / PLUMBER_CLOUD_CLIENT_KEY_PEM | mTLS client certificate / key file paths |
 | PLUMBER_CLOUD_CA_PEM | Additional Cloud CA certificate path |
 | PLUMBER_HITL_TTL_SECONDS | Human-approval timeout |
