@@ -151,6 +151,7 @@ input:
       lowercase: true
     quantity: {type: integer, coerce: true, minimum: 1}
     amount: {type: float, coerce: true, minimum: 0}
+    amount_limit: {type: float, coerce: true, minimum: 0}
     active: {type: boolean, coerce: true}
     optional_reference:
       type: string
