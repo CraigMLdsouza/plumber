@@ -40,7 +40,7 @@ The first Core invocation requires network access to GitHub Releases. Subsequent
 ### Supported prebuilt Core platforms
 
 - Linux x86_64 and aarch64 (glibc)
-- macOS Intel (x86_64)
+- macOS Intel (x86_64) and Apple Silicon (aarch64)
 - Windows x86_64
 
 The v0.2.2 release includes native macOS Apple Silicon (arm64) and Intel (x86_64) Core binaries. Alpine/musl Linux, Windows ARM64 and other targets remain unsupported by the prebuilt release. Build Core from source for unsupported environments, or set VAIIBU_PLUMBER_CORE_PATH to an executable you manage.
