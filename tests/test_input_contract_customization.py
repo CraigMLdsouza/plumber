@@ -464,7 +464,8 @@ def test_health_claim_contract_validates_financial_integrity_without_model():
     for field, spec in contract["input"]["schema"].items():
         field_type = spec.get("type", "string") if isinstance(spec, dict) else spec
         if field_type == "enum":
-            record[field] = spec["values"][0]
+            if not spec.get("optional", False):
+                record[field] = spec["values"][0]
         elif field_type == "boolean":
             record[field] = False
         elif field_type == "integer":
