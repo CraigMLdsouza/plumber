@@ -9,7 +9,7 @@ This document distinguishes capabilities present in the repository from capabili
 
 ## Current verification
 
-The CI run associated with PR #19 (run 143) completed successfully before merge:
+The CI run for PR #19 (run 143) and the release-preparation CI run for PR #20 (run 148) both completed successfully before merge. PR #20's run covered all of the following:
 
 - Python 3.10, 3.11, 3.12 and 3.13 test jobs; Python 3.12 also built and validated the package distributions.
 - Rust formatting, Clippy, the full test suite, release build, runtime configuration smoke test and policy-publisher CLI smoke test.
@@ -29,8 +29,9 @@ Status: implemented in repository; validate in each target account/cluster befor
 - Python SDK can route supported provider traffic to a separately deployed Core using `PLUMBER_CORE_URL`.
 - Core supports an explicit, validated multi-upstream route table with longest-path-prefix matching, optional prefix stripping, and a default fallback; Compose, Helm, ECS, Cloud Run and Azure templates expose the configuration.
 - Upstream response bodies are forwarded incrementally, including SSE/chunked streaming responses, while enforcing the configured response-size ceiling; the CI Docker test verifies time-to-first-event before the upstream stream completes.
-- Copyable integration recipes are published for Python OpenAI/Anthropic SDKs, Node.js OpenAI, generic HTTP clients, and HTTP-based MCP endpoint routing.
+- Copyable integration recipes are published for Python OpenAI/Anthropic SDKs, Node.js OpenAI, generic HTTP clients, and HTTP-based MCP endpoint routing. The follow-on streaming implementation and its CI acceptance check are under review in PR #21.
 - Multi-architecture GHCR image workflow targets Linux amd64 and arm64.
+- Python Core launcher and release matrix cover Linux x86_64/aarch64, macOS Intel/Apple Silicon, and Windows x86_64.
 
 Operational validation still required: build/push a versioned image, deploy it into representative AWS/GCP/Azure or Kubernetes environments, exercise ingress/TLS and secret injection, and run load/failure tests using each provider's actual networking and Redis service.
 
