@@ -189,8 +189,8 @@ For a new Vaiibu Python product, create a separate subpackage under `src/vaiibu/
 
 Publish Plumber first so the umbrella dependency can resolve. The umbrella
 package has its own version and release tag: update
-`distributions/vaiibu/pyproject.toml`, configure a PyPI Trusted Publisher
-for owner `CraigMLdsouza`, repository `plumber`, workflow
-`publish-vaiibu.yml`, and environment `pypi`, then push a tag such as
+`python/pyproject.toml` in the central Vaiibu repository, configure a PyPI Trusted Publisher
+for owner `CraigMLdsouza`, repository `vaiibu`, workflow
+`publish-python.yml`, and environment `pypi`, then push a tag such as
 `vaiibu-v0.1.0`. This publishes the metadata-only `vaiibu` distribution;
 it does not create or replace any product code.
