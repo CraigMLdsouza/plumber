@@ -118,41 +118,41 @@ impl AuditLog {
 
 #[cfg(test)]
 mod tests {
-        use super::*;
+    use super::*;
 
-        fn event() -> AuditEvent {
-            AuditEvent {
-                ts: "2026-12-19T00:00:00Z".into(),
-                node_id: String::new(),
-                tenant: "tenant-test".into(),
-                request_id: "request-test".into(),
-                path: "/v1/test".into(),
-                method: "POST".into(),
-                tool: None,
-                outcome: "allow".into(),
-                rules: Vec::new(),
-                reasons: Vec::new(),
-                latency_ms: 1.0,
-            }
+    fn event() -> AuditEvent {
+        AuditEvent {
+            ts: "2026-12-19T00:00:00Z".into(),
+            node_id: String::new(),
+            tenant: "tenant-test".into(),
+            request_id: "request-test".into(),
+            path: "/v1/test".into(),
+            method: "POST".into(),
+            tool: None,
+            outcome: "allow".into(),
+            rules: Vec::new(),
+            reasons: Vec::new(),
+            latency_ms: 1.0,
         }
+    }
 
-        #[test]
-        fn configured_audit_path_must_open_successfully() {
-            let directory = std::env::temp_dir();
-            assert!(AuditLog::new("node".into(), Some(directory.to_string_lossy().as_ref())).is_err());
-        }
+    #[test]
+    fn configured_audit_path_must_open_successfully() {
+        let directory = std::env::temp_dir();
+        assert!(AuditLog::new("node".into(), Some(directory.to_string_lossy().as_ref())).is_err());
+    }
 
-        #[test]
-        fn audit_file_receives_payload_free_jsonl() {
-            let path = std::env::temp_dir().join(format!("plumber-audit-{}.jsonl", uuid::Uuid::new_v4()));
-            let path_text = path.to_string_lossy().to_string();
-            let log = AuditLog::new("node-a".into(), Some(&path_text)).unwrap();
-            log.record(event());
-            let contents = std::fs::read_to_string(&path).unwrap();
-            assert_eq!(contents.lines().count(), 1);
-            assert!(contents.contains("\"node_id\":\"node-a\""));
-            assert!(!contents.contains("prompt"));
-            std::fs::remove_file(path).unwrap();
-        }
+    #[test]
+    fn audit_file_receives_payload_free_jsonl() {
+        let path = std::env::temp_dir().join(format!("plumber-audit-{}.jsonl", uuid::Uuid::new_v4()));
+        let path_text = path.to_string_lossy().to_string();
+        let log = AuditLog::new("node-a".into(), Some(&path_text)).unwrap();
+        log.record(event());
+        let contents = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(contents.lines().count(), 1);
+        assert!(contents.contains("\"node_id\":\"node-a\""));
+        assert!(!contents.contains("prompt"));
+        drop(log);
+        std::fs::remove_file(path).unwrap();
     }
 }
