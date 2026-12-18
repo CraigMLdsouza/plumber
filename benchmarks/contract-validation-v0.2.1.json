@@ -19,12 +19,12 @@
       "platform": "Linux",
       "architecture": "x86_64"
     },
-    "elapsed_seconds": 2.179,
-    "rows_per_second": 6883.91,
+    "elapsed_seconds": 2.6493,
+    "rows_per_second": 5661.81,
     "validator_latency_ms": {
-      "p50": 0.1184,
-      "p95": 0.2034,
-      "p99": 0.3342
+      "p50": 0.1262,
+      "p95": 0.2934,
+      "p99": 0.5192
     },
     "definitions": {
       "rows_per_second": "Includes CSV parsing and contract validation.",
@@ -59,10 +59,13 @@
     "pypi": "Trusted publishing completed successfully. Wheel and sdist uploads returned HTTP 200."
   },
   "benchmark_methodology": {
-    "source": "The reusable-contract functions from Plumber's v0.2.1 runtime source, exercised through a local source-snapshot parity harness.",
+    "source": "The committed benchmarks/contract_benchmark.py runner was replayed with 100 warm-up rows against a local source-snapshot parity module containing the v0.2.1 ContractValidator path.",
     "package_installation": "The benchmark environment could not resolve PyPI DNS, so the published wheel was not independently installed in the local benchmark process. The full release CI separately built and installed the wheel and ran package smoke tests.",
     "privacy": "No CSV rows, claimant fields, identifiers, or file bytes are included in this report.",
     "caveats": [
+      "The benchmark runner was replayed against a source-snapshot parity module because PyPI DNS was unavailable. The published wheel was not independently installed in the benchmark process.",
+      "Release CI separately built, installed and smoke-tested the published Python wheel.",
+      "CSV rows/second includes CSV parsing and contract validation. Per-row latency is measured after a row has been returned by the CSV reader.",
       "A single machine and one synthetic dataset are not a cross-platform performance guarantee.",
       "The dataset contract checks shape and internal arithmetic; it is not a claims adjudication, fraud, legal, or clinical decision system."
     ]
