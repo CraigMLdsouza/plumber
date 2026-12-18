@@ -297,7 +297,7 @@ Before the first release, configure a PyPI Trusted Publisher for:
 - Workflow: .github/workflows/release.yml
 - Environment: pypi
 
-Then push a version tag matching the Python and Cargo versions, for example v0.2.0. The release workflow builds and validates the Python distribution and all Core binaries before creating the GitHub release. It then attaches the binaries with a SHA256 manifest and publishes the Python wheel and source distribution to PyPI. A missing or mismatched release asset causes the Python launcher to fail clearly rather than substituting an incompatible binary.
+Then push a version tag matching the Python and Cargo versions, for example v0.2.1. The release workflow builds and validates the Python distribution and all Core binaries before creating the GitHub release. It then attaches the binaries with a SHA256 manifest and publishes the Python wheel and source distribution to PyPI. A missing or mismatched release asset causes the Python launcher to fail clearly rather than substituting an incompatible binary.
 
 ## Security notes
 
