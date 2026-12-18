@@ -17,21 +17,21 @@ python benchmarks/contract_benchmark.py ./your-data.csv \
   --fail-on-reject
 ```
 
-The harness loads `ContractValidator` once, warms up the validator, then reads and validates each CSV record. It reports accepted/rejected counts, CSV throughput, validator-only p50/p95/p99 latency, coercion counts, and missing-value handling. It does not print or persist row payloads. The source CSV remains local and is not part of this repository.
+The harness loads `ContractValidator` once, warms up the validator (100 rows by default), then reads and validates each CSV record. It reports accepted/rejected counts, CSV throughput, validator-only p50/p95/p99 latency, coercion counts, and missing-value handling. It does not print or persist row payloads. The source CSV remains local and is not part of this repository.
 
 ### Recorded v0.2.1 sample run
 
-The checked-in report `contract-validation-v0.2.1.json` records a local source-snapshot parity run on Linux x86_64 / Python 3.13.5:
+The checked-in report `contract-validation-v0.2.1.json` records a replay of the committed benchmark harness against the local v0.2.1 source-snapshot parity module on Linux x86_64 / Python 3.13.5, using 100 warm-up rows:
 
 | Metric | Result |
 |---|---:|
 | Rows / columns | 15,000 / 58 |
 | Accepted / rejected | 15,000 / 0 |
-| Wall-clock CSV pass | 2.179 s |
-| CSV throughput | 6,883.91 rows/s |
-| Validator p50 | 0.1184 ms |
-| Validator p95 | 0.2034 ms |
-| Validator p99 | 0.3342 ms |
+| Wall-clock CSV pass | 2.6493 s |
+| CSV throughput | 5,661.81 rows/s |
+| Validator p50 | 0.1262 ms |
+| Validator p95 | 0.2934 ms |
+| Validator p99 | 0.5192 ms |
 | Model calls | 0 |
 
 The dataset is a synthetic health-insurance claims sample. Only aggregate results are published; the CSV, row values, and identifiers are not.
