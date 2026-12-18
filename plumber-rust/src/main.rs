@@ -11,6 +11,7 @@ mod hitl;
 mod mcp;
 mod metrics;
 mod proxy;
+mod policy_signing;
 mod schema;
 mod state;
 mod tenant_identity;
@@ -72,6 +73,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "shared_state_required": cfg.shared_state_required,
             "tenant_identity_required": cfg.tenant_identity_required,
             "tenant_identity_max_skew_seconds": cfg.tenant_identity_max_skew_seconds,
+            "policy_signing_trusted_key_count": cfg.cloud_policy_public_keys.len(),
             "rules": cfg.rules.len(),
         }))?;
         println!("{yaml}");
