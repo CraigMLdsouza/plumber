@@ -108,44 +108,140 @@ Model-backed behavior execution requires the provider configured by the behavior
 
 Built-in contracts are packaged under vaiibu/plumber/behaviors/. For custom contracts, place YAML files in a behaviors/ directory relative to the working directory. The runtime checks packaged contracts first and then the working-directory directory.
 
-#### Custom input contracts
+#### Reusable contracts
 
-Plumber is not tied to one dataset or domain. Each behavior owns its input and output schemas, and input-boundary relaxations are explicit per behavior. The default remains strict: unexpected columns, missing required fields, invalid types, and invalid enum values are rejected.
+Plumber separates **what data is accepted** from **what a behavior does**.
 
-Input schemas support:
+- A **contract** is a versioned, reusable input boundary: field types, source mappings, missing-value policy, normalization, and record-level invariants.
+- A **behavior** references a contract and owns its output schema, model/provider settings, deterministic rules, and execution policy.
 
-- `coerce: true` on an integer, float, or boolean field for safe, explicit conversion of common CSV string representations. Model outputs are never coerced.
-- `optional: true` with a field-specific `missing_values: ["?", "", "N/A"]` list. Only those exact markers are omitted; other values still undergo strict type and enum validation.
-- `minimum` and `maximum` for numeric input fields.
-- `input.ignore_fields` for named source columns that must be dropped, or `input.extra_fields: ignore` to drop all undeclared columns. The default is `reject`.
-- `input.prompt_fields` as an allow-list for what reaches a model prompt. All fields are still validated and remain available to deterministic rules; only the selected fields are sent to the model. When omitted, legacy behavior sends the full validated input.
-- `input.validation.sum_equals` and `input.validation.date_order` for cross-field checks.
+A contract can be linted and used to validate records by itself. That path never calls an LLM.
 
-For example:
+##### 1. Create a contract
+
+Put a YAML file in your project-level `contracts/` directory. The filename stem and the declared `name` must match:
+
+```text
+my-project/
+  contracts/
+    orders.v1.yaml
+  behaviors/
+    summarize_order.v1.yaml
+```
+
+Minimal contract structure:
 
 ```yaml
+name: orders.v1
+version: "1.0.0"
+description: Input boundary for order records.
+
 input:
   extra_fields: reject
-  ignore_fields: [source_export_note]
   schema:
-    amount_a: {type: float, coerce: true, minimum: 0}
-    amount_b: {type: float, coerce: true, minimum: 0}
-    shipping: {type: float, coerce: true, minimum: 0}
+    order_id:
+      type: string
+      aliases: [legacy_order_no]
+      strip: true
+      pattern: "[A-Z]{2}-[0-9]{6}"
+    status:
+      type: enum
+      values: [open, fulfilled, cancelled]
+      strip: true
+      lowercase: true
+    quantity: {type: integer, coerce: true, minimum: 1}
+    amount: {type: float, coerce: true, minimum: 0}
+    active: {type: boolean, coerce: true}
     optional_reference:
       type: string
       optional: true
-      missing_values: ["", "N/A"]
-    total: {type: float, coerce: true, minimum: 0}
+      missing_values: ["", "N/A", null]
+      max_length: 120
   validation:
-    sum_equals:
-      - total: total
-        components: [amount_a, amount_b, shipping]
-        tolerance: 0.01
+    compare:
+      - left: amount
+        operator: lte
+        right: amount_limit
 ```
 
-The runtime trace records field names handled by coercion, missing-value rules, or ignored-column policies; it does not include the values. Input and output validation logs show field types rather than payload contents.
+The field options available in an input schema are:
 
-See `examples/insurance_claims/` for a complete CSV-oriented behavior contract with numeric coercion, selective unknown markers, explicit target-column exclusion, claim arithmetic, and date-order checks. It is an example of a project-specific contract, not an insurance schema imposed on other Plumber users.
+| Option | Purpose |
+|---|---|
+| `type` | `string`, `integer`, `float`, `boolean`, `datetime`, `enum`, or `array` |
+| `values` / `items` | Allowed enum values or array item type |
+| `optional` | Permit an omitted field |
+| `missing_values` | Exact source markers treated as missing, such as `"?"`, `""`, or `null` |
+| `coerce` | Explicit safe conversion for integer, float, or boolean CSV values |
+| `minimum` / `maximum` | Inclusive numeric bounds |
+| `aliases` | Alternate incoming column names mapped to one canonical field |
+| `strip` / `lowercase` | Opt-in string normalization |
+| `pattern` | Full-match regular expression for string/enum fields |
+| `min_length` / `max_length` | String, enum, or array length bounds |
+
+Unknown columns are rejected by default. Set `extra_fields: ignore` to drop every undeclared column, or use `ignore_fields: [export_note]` to drop only named columns. Both are explicit data-boundary choices. Use `prompt_fields: [field_a, field_b]` to allow-list the fields that a referenced behavior may send to its model. An empty list means no input fields are sent to an LLM; deterministic rules can still use the validated record.
+
+##### 2. Define cross-field rules
+
+The contract engine supports these reusable record-level rules:
+
+| Rule | Meaning |
+|---|---|
+| `sum_equals` | One numeric field equals the sum of configured component fields, with optional tolerance |
+| `date_order` | One ISO-8601 date/datetime must be on or after another |
+| `ratio_equals` | A numeric field equals a configured numerator/denominator calculation with multiplier, offset, and tolerance |
+| `compare` | Compare two compatible fields using `lt`, `lte`, `gt`, `gte`, `eq`, or `ne` |
+| `required_if` | Require an optional field when another field equals a declared value |
+| `forbidden_if` | Require a field to be absent when another field equals a declared value |
+
+All rules are declared under `input.validation`. Their field references and types are checked by the linter before runtime.
+
+##### 3. Reference the contract from a behavior
+
+A behavior references a contract by its filename stem. Do not duplicate an `input:` block in that behavior; the reusable contract supplies it.
+
+```yaml
+name: summarize_order.v1
+contract: orders.v1
+
+model:
+  provider: ollama
+  name: llama3
+
+output:
+  schema:
+    summary: string
+```
+
+Multiple behaviors can reference the same contract while defining different output schemas and execution policies. A behavior's hash includes the referenced contract hash, and each runtime trace records the contract name, version, and hash. Project-level `contracts/` and `behaviors/` files take precedence over packaged examples, so you can own and evolve your schemas without editing installed files. Create a new versioned contract file when you intentionally change a data boundary.
+
+##### 4. Lint and validate without a model
+
+```bash
+plumber contract list
+plumber contract lint orders.v1
+plumber contract validate orders.v1 --input @one-record.json
+```
+
+The validate command reports whether the record passed and what handling policies ran, without printing the normalized record or calling a model. For Python batch jobs:
+
+```python
+from vaiibu.plumber import lint_contract, validate_contract
+
+lint_contract("orders.v1")
+prepared_record, handling = validate_contract("orders.v1", row_dict)
+```
+
+`validate_contract` returns a copied, prepared record and field-name-only handling metadata. It never modifies the supplied input mapping.
+
+##### Starter and full examples
+
+- Copy `examples/contracts/starter.v1.yaml` into your project's `contracts/` directory to start a new contract.
+- `src/vaiibu/plumber/contracts/health_insurance_claims.v1.yaml` demonstrates a larger typed source contract with optional rejection reasons, financial ratios, numeric field comparisons, and conditional rules.
+- `examples/health_insurance_claims/` contains a CSV batch runner that validates records through the public contract API.
+- `health_claim_status_echo.v1` demonstrates a behavior that references the health-claims contract without embedding a duplicate input schema. It only mirrors the source's existing status; it does not make coverage or fraud decisions.
+
+Plumber stays domain-agnostic: the health-claims file is one reusable contract example, not a schema imposed on other users or industries.
 
 ## Plumber Core (Rust proxy)
 
