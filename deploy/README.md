@@ -84,7 +84,7 @@ pip install vaiibu-plumber
 Set the Core service URL in the Python application:
 
 ~~~bash
-PLUMBER_CORE_URL=http://plumber-core:8080
+PLUMBER_CORE_URL=http://plumber-plumber-core:8080
 ~~~
 
 The Python runtime passes this base URL to Gemini and Ollama provider clients. A behavior can override it with model.base_url. Configure each Core node's upstream URL to the provider origin it serves (Gemini API origin for Gemini, Ollama origin for Ollama). Each Core process currently has one configured upstream_url, so use provider-specific Core services when an app calls multiple provider origins.

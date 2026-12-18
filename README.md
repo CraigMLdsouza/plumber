@@ -251,7 +251,7 @@ The recommended production topology is a separately deployed Rust Core data plan
 - Docker: build from the repository root with `docker build -t plumber-core .` or use the hardened Compose stack in [deploy/docker](deploy/docker/).
 - Kubernetes: install the Helm chart in [deploy/kubernetes/helm](deploy/kubernetes/helm/) on EKS, GKE, AKS, or a private cluster.
 - Cloud containers: reference deployments for AWS ECS/Fargate, Google Cloud Run, and Azure Container Apps live in [deploy/cloud](deploy/cloud/).
-- Python-to-Core routing: set `PLUMBER_CORE_URL=http://plumber-core:8080` in the Python application. Gemini and Ollama calls route through this endpoint; a behavior-level `model.base_url` overrides it.
+- Python-to-Core routing: set `PLUMBER_CORE_URL` to the private Core Service address in the Python application (for example, `http://plumber-plumber-core:8080` for the documented Helm release). Gemini and Ollama calls route through this endpoint; a behavior-level `model.base_url` overrides it.
 - Cloud-native configuration: environment variables override YAML settings. `/livez` and `/readyz` are provided for orchestrator health probes.
 
 **Important scaling boundary:** global rate limits, per-rule stateful caps, and human-approval state are currently process-local. Run one Core replica when those features are enabled. Multiple replicas are appropriate only for stateless policies with the global rate limiter disabled and no human-approval/stateful-cap rules. A shared distributed state/approval backend is a prerequisite for horizontally scaling those features.
