@@ -1,0 +1,97 @@
+# Production readiness status
+
+Last reviewed: 2026-12-19  
+Repository: `CraigMLdsouza/plumber`  
+Branch: `main`  
+Reviewed commit: `9cbb25ba6559600e73614469d9e22408ee04c418`
+
+This document distinguishes capabilities present in the repository from capabilities that still require integration or operational validation. It is not a claim that every deployment topology has been production-certified.
+
+## Current verification
+
+The GitHub Actions CI run for the reviewed commit completed successfully:
+
+- Python 3.10, 3.11, 3.12 and 3.13 test jobs.
+- Rust formatting, Clippy, tests, release build, runtime configuration smoke test and policy-publisher CLI smoke test.
+- Docker image build and real upstream HTTP round-trip smoke test.
+- Helm lint and render plus deployment-manifest validation.
+
+The release workflow was skipped for this ordinary `main` push, as expected. This does not mean a new release was built or published. The published GitHub release remains v0.2.1; the production capabilities added after that tag are on `main` and need a subsequent versioned release before users can consume them as a released artifact.
+
+## Milestone 1 — Production data-plane packaging and deployment
+
+Status: implemented in repository; validate in each target account/cluster before production use.
+
+- Standalone Rust Core binary, separate from the Python SDK process.
+- Multi-stage Docker build; non-root runtime user, read-only/hardened Compose deployment, health endpoint and container smoke test.
+- Kubernetes Helm chart with probes, resource controls, non-root security context and configuration/secrets integration.
+- Deployment templates for AWS ECS/Fargate, Google Cloud Run and Azure Container Apps.
+- Python SDK can route supported provider traffic to a separately deployed Core using `PLUMBER_CORE_URL`.
+- Multi-architecture GHCR image workflow targets Linux amd64 and arm64.
+
+Operational validation still required: build/push a versioned image, deploy it into representative AWS/GCP/Azure or Kubernetes environments, exercise ingress/TLS and secret injection, and run load/failure tests using each provider's actual networking and Redis service.
+
+## Milestone 2 — Distributed enforcement and identity security
+
+Status: implementation and CI coverage present.
+
+- Redis/Valkey-backed shared rate limits and stateful rule counters.
+- Shared approval metadata and atomic approval decisions across Core replicas.
+- Signed tenant assertions using Ed25519 with Redis-backed nonce replay protection.
+- Ed25519 policy bundle verification, key-ID-based publisher keyring and overlapping key rotation.
+- Offline `plumber-policy` CLI for key generation, YAML/JSON signing and verification.
+- Deployment configuration exposes policy keyrings to Docker Compose, Helm, ECS, Cloud Run and Azure Container Apps.
+
+Important boundaries:
+
+- Redis/Valkey is required for cross-replica shared enforcement and replay protection. Use a managed, private, persistent endpoint with TLS. The current adapter does not provide Redis Cluster redirection or Sentinel discovery.
+- Tenant signing private keys belong at the trusted ingress, never in Core or client containers.
+- Policy publisher private keys belong in a controlled signing environment. The CLI is not itself a hosted KMS/HSM signing service.
+- The repository contains the signing contract and offline publisher. The hosted Plumber Cloud policy API must still be integrated with this signing workflow before claiming that Cloud automatically publishes authenticated V2 bundles.
+- Do not enable strict signed-policy enforcement against a Cloud endpoint until that endpoint actually emits matching signed bundles and the corresponding public keyring is installed.
+
+## Milestone 3 — Operations, observability and recovery
+
+Status: foundational capabilities implemented; operational depth remains.
+
+Implemented:
+- `/livez` and `/readyz` health endpoints.
+- Low-cardinality Prometheus request, response-class, active-request and latency metrics at `/metrics`.
+- Redis-backed shared approval coordination and readiness behavior.
+- Container and Helm smoke tests.
+
+Still required for a mature production operations posture:
+- OpenTelemetry traces and correlated upstream/provider latency and error metrics.
+- Policy decision, rejection, Redis health and approval lifecycle metrics, designed to avoid high-cardinality labels and sensitive data.
+- Published dashboards, actionable alert rules, SLOs and runbooks.
+- External/durable audit export, retention and rotation. Local JSONL/audit buffers remain node-local; do not represent them as a tamper-evident ledger.
+- Chaos tests for Redis outages, node termination, policy rollout, approval timeout and upstream failure.
+- Documented backup/restore and disaster-recovery exercises.
+
+Plumber intentionally does not replay an interrupted approval-gated invocation after a Core restart. Clients must reconcile uncertain side effects with their own idempotency keys.
+
+## Milestone 4 — Release and customer acceptance
+
+Status: pending for the post-v0.2.1 production feature set.
+
+1. Run full CI on the exact release tag and verify all target binaries and the multi-architecture container image.
+2. Publish Python distributions through the configured PyPI Trusted Publisher, GitHub release archives with SHA-256 manifest, and GHCR image tags/digests.
+3. Verify installation from the published wheel in clean Python 3.10–3.13 environments and verify Core binary download/hash verification on every supported platform.
+4. Deploy the exact immutable image digest to a staging environment; validate TLS, authentication, signed tenant identity, Redis shared state, policy signing/rotation, readiness, metrics and graceful shutdown.
+5. Run representative load, soak, failover and security tests; record results and known limits before promoting to production.
+
+The current v0.2.1 release must not be described as containing changes that only exist on later `main` commits.
+
+## Known architectural boundaries
+
+- One Core process is configured with one upstream base URL; applications needing multiple provider origins should use provider-specific Core services or an explicitly designed routing layer.
+- Core restarts interrupt in-flight requests; no automatic replay is performed.
+- Redis shared-state support currently expects a compatible standalone Redis/Valkey primary endpoint, not Redis Cluster/Sentinel discovery.
+- Audit files/buffers are node-local and are not a cryptographically tamper-evident ledger.
+- Prometheus metrics are intentionally low-cardinality; full tracing, dashboards and alerting are not yet included.
+- The offline policy publisher does not replace a hosted Cloud publisher, KMS/HSM integration, transparency log or monotonic anti-rollback policy-version enforcement.
+- Deployment templates and CI smoke tests do not substitute for validation in the customer's cloud account, ingress, IAM, secrets and network environment.
+
+## Release rule
+
+Only mark a milestone complete when implementation, automated tests, documentation and an environment-level acceptance check all agree. Keep repository `main` capabilities distinct from the last published version, and promote the same immutable container digest between environments.
