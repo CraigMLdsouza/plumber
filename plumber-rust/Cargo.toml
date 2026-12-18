@@ -9,6 +9,10 @@ license = "AGPL-3.0-only"
 name = "plumber-core"
 path = "src/main.rs"
 
+[[bin]]
+name = "plumber-policy"
+path = "src/bin/plumber-policy.rs"
+
 [dependencies]
 tokio = { version = "1", features = ["full"] }
 axum = { version = "0.8", features = ["macros"] }
