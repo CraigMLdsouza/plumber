@@ -15,7 +15,7 @@
 //! Policy-violating payload contents are never written to logs or audit.
 
 use crate::audit::{AuditEvent, AuditLog};
-use crate::config::{Config, Rule, RuleAction};
+use crate::config::{Config, Rule, RuleAction, UpstreamRoute};
 use crate::hitl::{ApprovalRegistry, Decision};
 use crate::mcp;
 use crate::metrics::Metrics;
@@ -444,6 +444,25 @@ fn approval_denied_response(
     }
 }
 
+fn forwarded_path_and_query(uri: &axum::http::Uri, route: &UpstreamRoute) -> String {
+    let original_path = uri.path();
+    let path = if route.strip_prefix {
+        let prefix = route.path_prefix.trim_end_matches('/');
+        let remainder = if prefix.is_empty() || prefix == "/" {
+            original_path
+        } else {
+            original_path.strip_prefix(prefix).unwrap_or(original_path)
+        };
+        if remainder.is_empty() { "/" } else if remainder.starts_with('/') { remainder } else { "/" }
+    } else {
+        original_path
+    };
+    match uri.query() {
+        Some(query) => format!("{path}?{query}"),
+        None => path.to_string(),
+    }
+}
+
 async fn forward(
     state: &AppState,
     tenant: &str,
@@ -455,13 +474,31 @@ async fn forward(
     tool_name: Option<String>,
     started: Instant,
 ) -> Response<Body> {
-    if state.cfg.upstream_url.trim().is_empty() {
-        // No upstream configured: local validation mode (CI/CD, schema checks).
-        audit_event(state, tenant, request_id, uri.path(), method.as_str(), &tool_name,
-            "allow", vec![], vec!["no upstream configured (validation-only mode)".into()], started);
-        return json_response(StatusCode::OK, r#"{"proxied":false,"mode":"validation-only"}"#);
-    }
-    let url = format!("{}{}", state.cfg.upstream_url.trim_end_matches('/'), uri.path_and_query().map(|p| p.as_str()).unwrap_or(uri.path()));
+    // Longest path-prefix match wins. Destinations come exclusively from the
+    // operator's static config; no incoming header/query value can set a host.
+    let selected_route = state.cfg.upstream_routes.iter()
+        .filter(|route| route.matches(uri.path()))
+        .max_by_key(|route| route.path_prefix.trim_end_matches('/').len());
+
+    let (upstream_base, forwarded_path) = match selected_route {
+        Some(route) => (route.upstream_url.as_str(), forwarded_path_and_query(&uri, route)),
+        None if !state.cfg.upstream_url.trim().is_empty() => (
+            state.cfg.upstream_url.as_str(),
+            uri.path_and_query().map(|p| p.as_str()).unwrap_or(uri.path()).to_string(),
+        ),
+        None if state.cfg.upstream_routes.is_empty() => {
+            // No upstream configured: local validation mode (CI/CD, schema checks).
+            audit_event(state, tenant, request_id, uri.path(), method.as_str(), &tool_name,
+                "allow", vec![], vec!["no upstream configured (validation-only mode)".into()], started);
+            return json_response(StatusCode::OK, r#"{"proxied":false,"mode":"validation-only"}"#);
+        }
+        None => {
+            audit_event(state, tenant, request_id, uri.path(), method.as_str(), &tool_name,
+                "block", vec!["__upstream_route__".into()], vec!["no configured upstream route matched this path".into()], started);
+            return json_response(StatusCode::NOT_FOUND, r#"{"error":"upstream_route_not_found"}"#);
+        }
+    };
+    let url = format!("{}{}", upstream_base.trim_end_matches('/'), forwarded_path);
     let mut builder = state.http.request(method.clone(), &url);
     // Hop-by-hop headers must not be forwarded (RFC 7230 §6.1).
     const HOP_BY_HOP: &[&str] = &[
@@ -511,6 +548,15 @@ async fn forward(
             // Cap the upstream response body size to prevent OOM (PRD §4.1 Resource Exhaustion).
             let limit = state.cfg.max_body_bytes;
             let resp_headers = up.headers().clone();
+            let mut response_connection_tokens: Vec<String> = Vec::new();
+            for value in resp_headers.get_all("connection").iter() {
+                if let Ok(value) = value.to_str() {
+                    response_connection_tokens.extend(
+                        value.split(',').map(|token| token.trim().to_ascii_lowercase())
+                            .filter(|token| !token.is_empty()),
+                    );
+                }
+            }
             let resp_bytes = match up.bytes().await {
                 Ok(b) if b.len() <= limit => b,
                 Ok(_) => {
@@ -533,10 +579,13 @@ async fn forward(
             *response.status_mut() = status;
             for (k, v) in resp_headers.iter() {
                 let name = k.as_str().to_ascii_lowercase();
-                if HOP_BY_HOP.iter().any(|h| *h == name) {
+                if HOP_BY_HOP.iter().any(|h| *h == name)
+                    || response_connection_tokens.iter().any(|token| token == &name)
+                {
                     continue;
                 }
-                response.headers_mut().insert(k.clone(), v.clone());
+                // append preserves repeated headers such as Set-Cookie.
+                response.headers_mut().append(k.clone(), v.clone());
             }
             response
         }
@@ -549,6 +598,50 @@ async fn forward(
                 json_response(StatusCode::OK, r#"{"error":"upstream_unavailable","fail_open":true}"#)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod routing_tests {
+    use super::*;
+
+    #[test]
+    fn route_prefix_can_be_stripped_without_losing_query() {
+        let route = UpstreamRoute {
+            name: "openai".into(),
+            path_prefix: "/openai".into(),
+            upstream_url: "https://api.openai.com".into(),
+            strip_prefix: true,
+        };
+        let uri = "/openai/v1/chat/completions?stream=true&n=2".parse().unwrap();
+        assert_eq!(
+            forwarded_path_and_query(&uri, &route),
+            "/v1/chat/completions?stream=true&n=2"
+        );
+    }
+
+    #[test]
+    fn stripping_exact_prefix_maps_to_root() {
+        let route = UpstreamRoute {
+            name: "service".into(),
+            path_prefix: "/service".into(),
+            upstream_url: "https://service.example.test".into(),
+            strip_prefix: true,
+        };
+        let uri = "/service?health=1".parse().unwrap();
+        assert_eq!(forwarded_path_and_query(&uri, &route), "/?health=1");
+    }
+
+    #[test]
+    fn route_without_strip_preserves_original_path_and_query() {
+        let route = UpstreamRoute {
+            name: "gateway".into(),
+            path_prefix: "/gateway".into(),
+            upstream_url: "https://gateway.example.test".into(),
+            strip_prefix: false,
+        };
+        let uri = "/gateway/api/v2?x=1".parse().unwrap();
+        assert_eq!(forwarded_path_and_query(&uri, &route), "/gateway/api/v2?x=1");
     }
 }
 

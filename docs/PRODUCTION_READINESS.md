@@ -27,6 +27,7 @@ Status: implemented in repository; validate in each target account/cluster befor
 - Kubernetes Helm chart with probes, resource controls, non-root security context and configuration/secrets integration.
 - Deployment templates for AWS ECS/Fargate, Google Cloud Run and Azure Container Apps.
 - Python SDK can route supported provider traffic to a separately deployed Core using `PLUMBER_CORE_URL`.
+- Core supports an explicit, validated multi-upstream route table with longest-path-prefix matching, optional prefix stripping, and a default fallback; Compose, Helm, ECS, Cloud Run and Azure templates expose the configuration.
 - Multi-architecture GHCR image workflow targets Linux amd64 and arm64.
 
 Operational validation still required: build/push a versioned image, deploy it into representative AWS/GCP/Azure or Kubernetes environments, exercise ingress/TLS and secret injection, and run load/failure tests using each provider's actual networking and Redis service.
@@ -56,6 +57,7 @@ Status: foundational capabilities implemented; operational depth remains.
 
 Implemented:
 - `/livez` and `/readyz` health endpoints.
+- Configured audit paths are checked before serving; inability to open the file fails startup, and runtime write failures are logged.
 - Low-cardinality Prometheus request, response-class, active-request and latency metrics at `/metrics`.
 - Redis-backed shared approval coordination and readiness behavior.
 - Container and Helm smoke tests.
@@ -84,7 +86,7 @@ The current v0.2.1 release must not be described as containing changes that only
 
 ## Known architectural boundaries
 
-- One Core process is configured with one upstream base URL; applications needing multiple provider origins should use provider-specific Core services or an explicitly designed routing layer.
+- Upstream route tables are static startup configuration; changing destinations requires a controlled config rollout. Core does not provide dynamic service discovery or per-route credentials.
 - Core restarts interrupt in-flight requests; no automatic replay is performed.
 - Redis shared-state support currently expects a compatible standalone Redis/Valkey primary endpoint, not Redis Cluster/Sentinel discovery.
 - Audit files/buffers are node-local and are not a cryptographically tamper-evident ledger.

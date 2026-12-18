@@ -20,6 +20,8 @@ service:
 
 config:
   upstreamUrl: ""
+  # Longest matching path prefix wins; destinations are static operator config.
+  upstreamRoutes: []
   failClosed: true
   rateLimitPerMinute: 0
   maxBodyBytes: 1048576

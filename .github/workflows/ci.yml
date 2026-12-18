@@ -169,6 +169,10 @@ jobs:
           echo "$rendered" | grep -q 'name: PLUMBER_CLOUD_POLICY_PUBLIC_KEYS'
           echo "$rendered" | grep -q 'publisherCi.*2222222222222222222222222222222222222222222222222222222222222222'
           echo "$rendered" | grep -q 'value: "1111111111111111111111111111111111111111111111111111111111111111"'
+          multi_route=$(helm template plumber deploy/kubernetes/helm \
+            --set-json 'config.upstreamRoutes=[{"name":"openai","path_prefix":"/openai","upstream_url":"https://api.openai.com","strip_prefix":true}]')
+          echo "$multi_route" | grep -q 'path_prefix: /openai'
+          echo "$multi_route" | grep -q 'upstream_url: https://api.openai.com'
           if helm template plumber deploy/kubernetes/helm --set config.requireSignedPolicies=true >/dev/null 2>&1; then
             echo "Helm chart accepted strict policy signatures without a trusted key"
             exit 1
@@ -188,11 +192,14 @@ jobs:
           cat > /tmp/plumber-mock-upstream.py <<'PY'
           import json
           from http.server import BaseHTTPRequestHandler, HTTPServer
+          from threading import Thread
+          import time
           class Handler(BaseHTTPRequestHandler):
               def do_POST(self):
                   length = int(self.headers.get("content-length", "0"))
                   body = self.rfile.read(length).decode("utf-8")
-                  payload = json.dumps({"upstream": "mock", "path": self.path, "body": body}).encode()
+                  upstream = "alt" if self.server.server_port == 19002 else "mock"
+                  payload = json.dumps({"upstream": upstream, "path": self.path, "body": body}).encode()
                   self.send_response(200)
                   self.send_header("content-type", "application/json")
                   self.send_header("content-length", str(len(payload)))
@@ -200,7 +207,11 @@ jobs:
                   self.wfile.write(payload)
               def log_message(self, *_args):
                   pass
-          HTTPServer(("0.0.0.0", 19001), Handler).serve_forever()
+          for port in (19001, 19002):
+              server = HTTPServer(("0.0.0.0", port), Handler)
+              Thread(target=server.serve_forever, daemon=True).start()
+          while True:
+              time.sleep(60)
           PY
           python /tmp/plumber-mock-upstream.py &
           mock_pid=$!
@@ -213,6 +224,7 @@ jobs:
             --cap-drop ALL --security-opt no-new-privileges:true \
             --env PLUMBER_ENV=production \
             --env PLUMBER_UPSTREAM_URL=http://host.docker.internal:19001 \
+            --env 'PLUMBER_UPSTREAM_ROUTES=[{"name":"alternate","path_prefix":"/alt","upstream_url":"http://host.docker.internal:19002","strip_prefix":true}]' \
             plumber-core:ci
           ready=0
           for attempt in $(seq 1 30); do
@@ -228,8 +240,12 @@ jobs:
             -H 'content-type: application/json' -d '{"smoke":true}')
           echo "$response" | grep -q '"upstream": "mock"'
           echo "$response" | grep -q '"/round-trip"'
+          routed=$(curl --fail --silent -X POST 'http://127.0.0.1:18080/alt/route?keep=1' \
+            -H 'content-type: application/json' -d '{"route":"alternate"}')
+          echo "$routed" | grep -q '"upstream": "alt"'
+          echo "$routed" | grep -q '"/route?keep=1"'
           metrics=$(curl --fail --silent http://127.0.0.1:18080/metrics)
-          echo "$metrics" | grep -q 'plumber_http_requests_total 1'
+          echo "$metrics" | grep -q 'plumber_http_requests_total 2'
           echo "$metrics" | grep -q 'plumber_http_active_requests 0'
       - name: Container logs on failure
         if: failure()

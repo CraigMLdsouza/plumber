@@ -9,6 +9,8 @@ data:
   config.yaml: |
     listen: "0.0.0.0:8080"
     upstream_url: {{ .Values.config.upstreamUrl | quote }}
+    upstream_routes:
+{{ toYaml .Values.config.upstreamRoutes | indent 6 }}
     fail_closed: {{ .Values.config.failClosed }}
     rate_limit_per_minute: {{ .Values.config.rateLimitPerMinute }}
     max_body_bytes: {{ .Values.config.maxBodyBytes }}

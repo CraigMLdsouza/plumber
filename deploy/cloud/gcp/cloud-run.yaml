@@ -38,6 +38,8 @@ spec:
               value: "{}"
             - name: PLUMBER_UPSTREAM_URL
               value: https://generativelanguage.googleapis.com
+            - name: PLUMBER_UPSTREAM_ROUTES
+              value: ""
             - name: PLUMBER_FAIL_CLOSED
               value: "true"
             - name: PLUMBER_CLOUD_URL

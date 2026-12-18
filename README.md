@@ -53,6 +53,45 @@ The cached binary can be overridden explicitly:
     # PowerShell
     $env:VAIIBU_PLUMBER_CORE_PATH = "C:\tools\plumber-core.exe"
 
+## Route multiple providers through one Core
+
+One Core instance can serve multiple fixed upstream origins. This is useful when an agent workflow calls different model providers, internal APIs, or MCP HTTP services. Routes are operator-defined in YAML or injected as JSON; request headers, query parameters, and bodies can never choose an upstream host.
+
+Example Core configuration:
+
+```yaml
+listen: "0.0.0.0:8080"
+upstream_url: "" # optional fallback for paths without a dedicated route
+upstream_routes:
+  - name: openai
+    path_prefix: /openai
+    upstream_url: https://api.openai.com
+    strip_prefix: true
+  - name: anthropic
+    path_prefix: /anthropic
+    upstream_url: https://api.anthropic.com
+    strip_prefix: true
+  - name: internal-tools
+    path_prefix: /internal-tools
+    upstream_url: https://tools.internal.example
+    strip_prefix: false
+```
+
+The caller sends OpenAI-compatible traffic to `http://plumber.internal:8080/openai/v1/chat/completions`; Core forwards it to `https://api.openai.com/v1/chat/completions`. Anthropic requests use the `/anthropic` prefix. The longest matching path prefix wins, matching respects path-segment boundaries (`/openai` does not match `/openaiish`), and query strings are preserved. Set `strip_prefix: false` when the upstream expects the complete incoming path. A configured `upstream_url` remains the optional fallback; with routes configured and no fallback, unmatched paths receive `404 upstream_route_not_found`.
+
+Policy rules continue to match the original request path, before any route prefix is stripped. This lets one policy table govern multiple providers without confusing the client-facing path with the upstream path.
+
+For environment-based deployments, set `PLUMBER_UPSTREAM_ROUTES` to a JSON array with the same fields. Example:
+
+```bash
+PLUMBER_UPSTREAM_URL=
+PLUMBER_UPSTREAM_ROUTES='[{"name":"openai","path_prefix":"/openai","upstream_url":"https://api.openai.com","strip_prefix":true},{"name":"anthropic","path_prefix":"/anthropic","upstream_url":"https://api.anthropic.com","strip_prefix":true}]'
+```
+
+Compose reads this variable from `deploy/docker/.env`; Helm exposes it as `config.upstreamRoutes`; the ECS, Cloud Run, and Azure templates include the environment variable for platform-specific injection. Keep Core private behind your authenticated ingress. Client provider credentials are passed through to their selected upstream; Core does not store provider API keys.
+
+When `audit_path` is configured, Core now refuses to start if it cannot open the file. Subsequent file-write failures are logged without writing event contents to the log. Local JSONL audit files are append-only operational records, not a tamper-evident ledger; use durable external retention/export controls for compliance requirements.
+
 ## Rust policy publisher
 
 The Rust package also builds an offline Ed25519 policy publisher CLI. It generates signing keys, signs YAML/JSON policy bundles, verifies signatures, and supports overlapping public-key rotation in Core. See [the policy signing and key rotation guide](plumber-rust/POLICY_SIGNING.md). Keep publisher private keys outside the repository and Core data-plane deployment.

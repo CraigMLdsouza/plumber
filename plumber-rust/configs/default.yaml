@@ -2,6 +2,17 @@
 # Run: plumber-core --config configs/default.yaml --upstream http://127.0.0.1:9000
 listen: "127.0.0.1:8080"
 upstream_url: "http://127.0.0.1:9000"
+# Optional fixed upstream routes. Longest path-prefix match wins.
+# If configured, route destinations always come from this file / trusted env.
+# upstream_routes:
+#   - name: openai
+#     path_prefix: /openai
+#     upstream_url: https://api.openai.com
+#     strip_prefix: true
+#   - name: anthropic
+#     path_prefix: /anthropic
+#     upstream_url: https://api.anthropic.com
+#     strip_prefix: true
 fail_closed: true
 rate_limit_per_minute: 600
 max_body_bytes: 1048576

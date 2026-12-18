@@ -34,9 +34,13 @@ pub struct Config {
     /// Bind address, e.g. "0.0.0.0:8080".
     #[serde(default = "default_listen")]
     pub listen: String,
-    /// Base URL of the upstream LLM / MCP endpoint to proxy to.
+    /// Default upstream base URL. Used when no explicit route matches.
     #[serde(default)]
     pub upstream_url: String,
+    /// Explicit path-prefix routes for multi-provider / multi-service deployments.
+    /// A route's destination is static configuration; request data never selects a host.
+    #[serde(default)]
+    pub upstream_routes: Vec<UpstreamRoute>,
     /// Global default when a rule does not set its own fail_closed.
     #[serde(default = "default_true")]
     pub fail_closed: bool,
@@ -121,11 +125,70 @@ pub struct Config {
     pub rules: Vec<Rule>,
 }
 
+/// A statically configured upstream selected by the incoming request path.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct UpstreamRoute {
+    /// Unique operator-defined route identifier.
+    pub name: String,
+    /// Absolute path prefix, matched on path-segment boundaries.
+    pub path_prefix: String,
+    /// HTTP(S) origin or base path to which matching requests are forwarded.
+    pub upstream_url: String,
+    /// Remove path_prefix before forwarding (useful for /openai/v1 -> /v1).
+    #[serde(default)]
+    pub strip_prefix: bool,
+}
+
+impl UpstreamRoute {
+    pub fn matches(&self, path: &str) -> bool {
+        let prefix = self.path_prefix.trim_end_matches('/');
+        if prefix.is_empty() || prefix == "/" {
+            return path.starts_with('/');
+        }
+        path == prefix
+            || path
+                .strip_prefix(prefix)
+                .is_some_and(|remaining| remaining.starts_with('/'))
+    }
+}
+
+/// Validate the explicit route table before the server starts.
+pub fn validate_upstream_routes(routes: &[UpstreamRoute]) -> Result<(), String> {
+    let mut names = HashSet::new();
+    let mut prefixes = HashSet::new();
+    for route in routes {
+        if route.name.trim().is_empty() || !names.insert(route.name.as_str()) {
+            return Err(format!("upstream route name must be non-empty and unique: '{}'", route.name));
+        }
+        let prefix = route.path_prefix.trim_end_matches('/');
+        let prefix = if prefix.is_empty() { "/" } else { prefix };
+        if !prefix.starts_with('/') || prefix.contains('?') || prefix.contains('#') || prefix.contains(char::is_whitespace) {
+            return Err(format!("upstream route '{}' path_prefix must be an absolute path without query, fragment or whitespace", route.name));
+        }
+        if !prefixes.insert(prefix) {
+            return Err(format!("duplicate upstream route path_prefix '{}'", prefix));
+        }
+        let parsed = url::Url::parse(&route.upstream_url)
+            .map_err(|_| format!("upstream route '{}' has an invalid upstream_url", route.name))?;
+        if !matches!(parsed.scheme(), "http" | "https")
+            || parsed.host_str().is_none()
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || parsed.query().is_some()
+            || parsed.fragment().is_some()
+        {
+            return Err(format!("upstream route '{}' upstream_url must be an http(s) URL with a host and no embedded credentials, query or fragment", route.name));
+        }
+    }
+    Ok(())
+}
+
 impl Default for Config {
     fn default() -> Self {
         Config {
             listen: default_listen(),
             upstream_url: String::new(),
+            upstream_routes: Vec::new(),
             fail_closed: true,
             rate_limit_per_minute: 0,
             max_body_bytes: default_max_body(),
@@ -213,7 +276,12 @@ impl Rule {
             return false;
         }
         if let Some(prefix) = &self.path_prefix {
-            if !path.starts_with(prefix.as_str()) {
+            let prefix = prefix.trim_end_matches('/');
+            let matches = prefix.is_empty()
+                || prefix == "/"
+                || path == prefix
+                || path.strip_prefix(prefix).is_some_and(|remaining| remaining.starts_with('/'));
+            if !matches {
                 return false;
             }
         }
@@ -322,6 +390,14 @@ impl Config {
         if let Some(value) = vars.get("PLUMBER_UPSTREAM_URL") {
             self.upstream_url = value.clone();
         }
+        if let Some(value) = vars.get("PLUMBER_UPSTREAM_ROUTES") {
+            self.upstream_routes = if value.trim().is_empty() {
+                Vec::new()
+            } else {
+                serde_json::from_str::<Vec<UpstreamRoute>>(value)
+                    .map_err(|e| format!("PLUMBER_UPSTREAM_ROUTES must be a JSON array of static upstream route objects: {e}"))?
+            };
+        }
         if let Some(value) = parse_environment_value::<bool>(vars, "PLUMBER_FAIL_CLOSED")? {
             self.fail_closed = value;
         }
@@ -417,8 +493,8 @@ impl Config {
                     return Err("signed tenant identity in production requires Redis and PLUMBER_SHARED_STATE_REQUIRED=true for fleet-wide replay protection".into());
                 }
             }
-            if self.upstream_url.trim().is_empty() {
-                return Err("PLUMBER_UPSTREAM_URL is required in production".into());
+            if self.upstream_url.trim().is_empty() && self.upstream_routes.is_empty() {
+                return Err("PLUMBER_UPSTREAM_URL or PLUMBER_UPSTREAM_ROUTES is required in production".into());
             }
             if let Some(url) = &self.cloud_url {
                 if self.require_signed_policies
@@ -440,6 +516,8 @@ impl Config {
 
     pub fn validate(&self) -> Result<(), Box<dyn std::error::Error>> {
         validate_rules(&self.rules).map_err(Box::<dyn std::error::Error>::from)?;
+        validate_upstream_routes(&self.upstream_routes)
+            .map_err(Box::<dyn std::error::Error>::from)?;
         if self.listen.parse::<std::net::SocketAddr>().is_err() {
             return Err(format!("listen '{}' is not a valid host:port", self.listen).into());
         }
@@ -549,6 +627,15 @@ mod tests {
     }
 
     #[test]
+    fn rule_path_prefix_matches_complete_segments_only() {
+        let mut r = rule("api");
+        r.path_prefix = Some("/api/".into());
+        assert!(r.matches("/api", None));
+        assert!(r.matches("/api/v1/chat", None));
+        assert!(!r.matches("/apix/v1/chat", None));
+    }
+
+    #[test]
     fn duplicate_rule_names_rejected() {
         let err = validate_rules(&[rule("a"), rule("a")]).unwrap_err();
         assert!(err.contains("duplicate"));
@@ -587,6 +674,53 @@ mod tests {
         r.max_requests = Some(5);
         r.schema = Some(serde_json::json!({"type": "object"}));
         assert!(validate_rules(&[r]).is_ok());
+    }
+
+    #[test]
+    fn upstream_routes_match_path_segments_and_root() {
+        let route = UpstreamRoute {
+            name: "openai".into(),
+            path_prefix: "/openai/".into(),
+            upstream_url: "https://api.openai.com".into(),
+            strip_prefix: true,
+        };
+        assert!(route.matches("/openai/v1/chat/completions"));
+        assert!(route.matches("/openai"));
+        assert!(!route.matches("/openaiish/v1"));
+        let root = UpstreamRoute { path_prefix: "/".into(), ..route };
+        assert!(root.matches("/anything"));
+    }
+
+    #[test]
+    fn upstream_routes_validate_and_reject_ambiguous_or_unsafe_targets() {
+        let route = UpstreamRoute {
+            name: "openai".into(),
+            path_prefix: "/openai".into(),
+            upstream_url: "https://api.openai.com".into(),
+            strip_prefix: true,
+        };
+        assert!(validate_upstream_routes(&[route.clone()]).is_ok());
+        assert!(validate_upstream_routes(&[route.clone(), UpstreamRoute { name: "other".into(), ..route.clone() }]).is_err());
+        assert!(validate_upstream_routes(&[UpstreamRoute { upstream_url: "http://user:pass@example.com".into(), ..route.clone() }]).is_err());
+        assert!(validate_upstream_routes(&[UpstreamRoute { path_prefix: "openai".into(), ..route }]).is_err());
+    }
+
+    #[test]
+    fn upstream_routes_environment_is_parsed() {
+        let mut cfg = Config::default();
+        let routes = serde_json::json!([{
+            "name": "openai",
+            "path_prefix": "/openai",
+            "upstream_url": "https://api.openai.com",
+            "strip_prefix": true
+        }]);
+        let vars = HashMap::from([
+            ("PLUMBER_UPSTREAM_ROUTES".to_string(), routes.to_string()),
+        ]);
+        cfg.apply_environment_map(&vars).unwrap();
+        cfg.validate().unwrap();
+        assert_eq!(cfg.upstream_routes.len(), 1);
+        assert!(cfg.upstream_routes[0].strip_prefix);
     }
 
     #[test]
