@@ -37,13 +37,13 @@ Or let the first Core operation install it automatically:
 
 The first Core invocation requires network access to GitHub Releases. Subsequent invocations use the cached executable. The Python package and Rust executable share one version; the launcher will not silently switch to an unrelated latest binary.
 
-### Supported prebuilt Core platforms
+### Published v0.2.1 prebuilt Core platforms
 
 - Linux x86_64 and aarch64 (glibc)
-- macOS Intel (x86_64) and Apple Silicon (aarch64)
+- macOS Intel (x86_64)
 - Windows x86_64
 
-The v0.2.2 release includes native macOS Apple Silicon (arm64) and Intel (x86_64) Core binaries. Alpine/musl Linux, Windows ARM64 and other targets remain unsupported by the prebuilt release. Build Core from source for unsupported environments, or set VAIIBU_PLUMBER_CORE_PATH to an executable you manage.
+The prepared v0.2.2 release candidate adds a native macOS Apple Silicon (aarch64/arm64) Core binary. It is not downloadable yet: the v0.2.2 tag must be pushed and the release workflow must publish its assets first. Alpine/musl Linux, Windows ARM64 and other targets remain unsupported by the prepared prebuilt matrix. Build Core from source for unsupported environments, or set VAIIBU_PLUMBER_CORE_PATH to an executable you manage.
 
 The cached binary can be overridden explicitly:
 
@@ -366,7 +366,7 @@ CI for v0.2.1 reports 214 runtime-harness tests, 59 pytest tests, and 39 Rust te
 
 The standalone Plumber distribution is **vaiibu-plumber**. The Vaiibu umbrella distribution is **vaiibu** and installs Plumber as a dependency. The generic PyPI name **plumber** belongs to an unrelated project.
 
-Before the first release, configure a PyPI Trusted Publisher for:
+The PyPI release workflow uses a Trusted Publisher configured for:
 
 - Owner: CraigMLdsouza
 - Repository: plumber
@@ -377,7 +377,7 @@ Then push a version tag matching the Python, Cargo and launcher versions, for ex
 
 ## Security notes
 
-The SDK verifies release archive hashes against SHA256SUMS before extraction. This detects corruption and mismatched assets; it is not an independent signature and depends on the integrity of the GitHub release process. Plumber v0.2.2 includes Ed25519-authenticated policy bundles, key-ID-based key rotation, and static multi-upstream routing. The offline policy publisher is not a hosted Cloud signing service; integrate Cloud signing and install trusted public keys before enabling strict signed-policy enforcement against a Cloud endpoint.
+The SDK verifies release archive hashes against SHA256SUMS before extraction. This detects corruption and mismatched assets; it is not an independent signature and depends on the integrity of the GitHub release process. The v0.2.2 release candidate contains Ed25519-authenticated policy bundles, key-ID-based key rotation, and static multi-upstream routing; these capabilities are not yet available from the published v0.2.1 package. The offline policy publisher is not a hosted Cloud signing service; integrate Cloud signing and install trusted public keys before enabling strict signed-policy enforcement against a Cloud endpoint.
 
 See SECURITY.md for deployment and vulnerability-reporting details.
 
