@@ -205,7 +205,7 @@ def _validate_resource_name(name: str, resource: str) -> None:
         or "/" in name
         or "\\" in name
         or name in (".", "..")
-        or "\\x00" in name
+        or "\x00" in name
     ):
         raise BehaviorDefinitionError(
             f"Invalid {resource} name {name!r}: must be a plain file stem (no path separators)"
@@ -1873,7 +1873,7 @@ def apply_validation_rules(data: dict, rules: dict, output_schema: dict) -> None
 # ── Behavior Linter ───────────────────────────────────────────────────────────
 
 VALID_TOP_LEVEL_KEYS = {
-    "name", "model", "input", "output",
+    "name", "model", "input", "output", "contract",
     "validation", "normalization", "missing", "defaults",
     "guidance", "deterministic", "short_circuit",
 }
@@ -2405,6 +2405,13 @@ def normalize_before_validation(data: dict, output_schema: dict) -> dict:
         # No other types are mutated here
     return repaired
 
+def _attach_contract_trace(trace: dict, behavior: dict) -> dict:
+    contract = behavior.get("__contract__")
+    if contract:
+        trace["contract"] = contract
+    return trace
+
+
 def run_behavior(name: str, input_data: dict) -> tuple[dict, dict]:
     """
     Execute a named behavior against the given input.
@@ -2473,7 +2480,7 @@ def run_behavior(name: str, input_data: dict) -> tuple[dict, dict]:
                 "input_handling": input_handling,
             }
             log("Short-circuit", f"Tiny input (<{sc_min_len} chars) — returned contract-defined default", YELLOW)
-            return out, trace
+            return out, _attach_contract_trace(trace, behavior)
 
     # --- Deterministic rules block (contract-driven, experimental) ---
     deterministic_output = apply_deterministic_rules(
@@ -2500,7 +2507,7 @@ def run_behavior(name: str, input_data: dict) -> tuple[dict, dict]:
             "input_handling": input_handling,
         }
         log("Deterministic rules", f"returned contract-defined output for {name}", GREEN)
-        return repaired, trace
+        return repaired, _attach_contract_trace(trace, behavior)
 
     # --- Guidance-based pre-classification (legacy heuristic, optional) ---
     guidance_output = pre_classify_by_guidance(behavior, input_schema, input_data, output_schema)
@@ -2522,7 +2529,7 @@ def run_behavior(name: str, input_data: dict) -> tuple[dict, dict]:
             "input_handling": input_handling,
         }
         log("Pre-classify", f"returned deterministic output for behavior {name}", GREEN)
-        return repaired, trace
+        return repaired, _attach_contract_trace(trace, behavior)
 
     # --- LLM path with one retry for malformed JSON ---
     attempt = 0
@@ -2579,7 +2586,7 @@ def run_behavior(name: str, input_data: dict) -> tuple[dict, dict]:
         "decision_mode": "llm",
         "input_handling": input_handling,
     }
-    return data, trace
+    return data, _attach_contract_trace(trace, behavior)
 
 def diff_behaviors(name_a: str, name_b: str):
     a = load_behavior(name_a)
