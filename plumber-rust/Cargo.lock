@@ -869,6 +869,7 @@ name = "plumber-core"
 version = "0.2.2"
 dependencies = [
  "axum",
+ "futures-util",
  "chrono",
  "clap",
  "hex",
