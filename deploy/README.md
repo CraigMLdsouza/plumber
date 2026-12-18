@@ -115,28 +115,77 @@ For non-Python clients, point the provider base URL or MCP server URL at the Cor
 
 ## 9. Authenticated policy bundles
 
-Core can verify Plumber Cloud policy bundles using Ed25519 and a public key pinned in local configuration. This is a publisher-authentication check; TLS protects transport, while the signature allows a node to reject a bundle even if it arrives through an otherwise trusted connection.
+Core verifies Plumber policy bundles with Ed25519. The repository now includes the offline **plumber-policy** publisher utility, which can generate publisher keys, sign YAML/JSON policy definitions, and verify the emitted bundle before it is uploaded to your Cloud policy endpoint.
 
-1. Configure the publisher to sign the canonical policy payload using an Ed25519 private key.
-2. Distribute only the 32-byte public key (64 hexadecimal characters) to Core nodes.
-3. Set `PLUMBER_CLOUD_POLICY_PUBLIC_KEY` to that hex key and `PLUMBER_REQUIRE_SIGNED_POLICIES=true`.
-4. Keep the private key in the publisher's KMS/HSM/secret manager. Never put it in a data-plane deployment or Docker image.
+### Generate a publisher key
 
-**Publisher integration status:** Core-side Ed25519 verification is implemented, but the Plumber Cloud publisher's signing/key-management workflow is still a roadmap item. Keep strict mode disabled until the actual publisher emits the Ed25519 signature format below and you have installed its matching public key on every node.
+Build the CLI from the repository:
 
-The bundle's `signature` field uses this format:
-
-~~~json
-{
-  "version": "policy-v7",
-  "rules": [],
-  "signature": "ed25519:<128 hex characters>"
-}
+~~~bash
+cargo build --manifest-path plumber-rust/Cargo.toml --release --bin plumber-policy
 ~~~
 
-The signed message is domain-separated with `plumber-policy-bundle:v1\0`, followed by the version and canonical rules JSON, each preceded by an unsigned 64-bit big-endian byte length. Canonical rules JSON uses lexicographically sorted object keys and compact UTF-8 JSON. Core verifies the signature before replacing its live rule snapshot.
+Generate a new key pair in a controlled release environment:
 
-For rollout compatibility, strict verification is opt-in in this release. With strict mode disabled and no pinned public key, a legacy SHA-256 bundle digest is still accepted as an integrity check only; it does **not** authenticate the publisher. When a pinned public key is configured, a valid Ed25519 signature is required for every bundle. When strict mode is enabled, unsigned or legacy-digest-only bundles are rejected.
+~~~bash
+./plumber-rust/target/release/plumber-policy keygen \
+  --key-id publisher-2026-12 \
+  --private-key /secure/plumber/policy-2026-12.pk8 \
+  --public-keys ./policy-public-keys.json
+~~~
+
+The private key is PKCS#8 Ed25519 material. On Unix, the CLI creates the file with mode 0600; it refuses to overwrite existing key paths and checks that group/other permissions are not granted when loading a key. Keep the private key in a KMS/HSM-backed signing workflow or a tightly controlled secret store for production. Never commit it, put it in a Core container, or distribute it to Core nodes. The generated JSON file contains only public key material.
+
+### Sign and verify a policy
+
+The input can be YAML or JSON. The output is Core-compatible JSON:
+
+~~~bash
+./plumber-rust/target/release/plumber-policy sign \
+  --input policy.yaml \
+  --output policy.signed.json \
+  --key-id publisher-2026-12 \
+  --private-key /secure/plumber/policy-2026-12.pk8
+
+./plumber-rust/target/release/plumber-policy verify \
+  --input policy.signed.json \
+  --public-keys ./policy-public-keys.json
+~~~
+
+A signed bundle includes key_id and a signature in the form ed25519:<128 hex characters>. V2 signs a domain-separated message containing the key ID, policy version and canonical rules JSON; the key ID is therefore cryptographically bound to the signature. Core validates the rules and verifies the signature before replacing its live policy snapshot.
+
+### Configure Core with a trusted keyring
+
+For a single key, the existing PLUMBER_CLOUD_POLICY_PUBLIC_KEY setting remains supported for V1 compatibility. For managed V2 publisher keys, configure an overlapping keyring instead:
+
+~~~yaml
+cloud_policy_public_keys:
+  publisher-2026-12: "64_HEX_CHARACTERS_FOR_OLD_PUBLIC_KEY"
+  publisher-2027-01: "64_HEX_CHARACTERS_FOR_NEW_PUBLIC_KEY"
+require_signed_policies: true
+~~~
+
+Or inject the JSON object through PLUMBER_CLOUD_POLICY_PUBLIC_KEYS:
+
+~~~bash
+PLUMBER_CLOUD_POLICY_PUBLIC_KEYS='{"publisher-2026-12":"OLD_64_HEX_PUBLIC_KEY","publisher-2027-01":"NEW_64_HEX_PUBLIC_KEY"}'
+PLUMBER_REQUIRE_SIGNED_POLICIES=true
+~~~
+
+Each value must be a 32-byte Ed25519 public key encoded as 64 hexadecimal characters. Key IDs are 1–64 ASCII letters, digits, dots, underscores or hyphens. A configured keyring requires a matching key_id and a valid Ed25519 signature even when the global strict flag is false. The old single-key setting continues to verify V1 bundles that do not contain a key ID.
+
+### Safe rotation and revocation
+
+1. Generate a new key with a new key ID in the signing environment.
+2. Add the new public key to the Core keyring everywhere, keeping the old public key present. Deploy the overlapping keyring before signing with the new key.
+3. Start signing policy bundles with the new key ID and verify each artifact before publishing it.
+4. After the fleet has accepted the new-key policy and no older signed bundle is required, remove the old key ID from the Core keyring. Removing an ID revokes that publisher key for subsequent bundle verification.
+
+The Core keyring accepts multiple active keys, so old and new bundles can coexist during a controlled rollout. Keep the private keys separate and rotate/revoke them independently. This release does not yet provide an online KMS/HSM adapter, managed publisher API, transparency log, monotonic policy-version/anti-rollback enforcement, or an automated key-distribution control plane.
+
+**Publisher integration boundary:** this repository ships the signing utility and Core verification/keyring support. It does not contain the hosted Plumber Cloud policy API implementation. The Cloud service must invoke the same signing contract (or this CLI in its release pipeline) before returning a bundle from /api/v1/policy-bundle. Until that backend integration and its secret-management controls are deployed, do not claim that the hosted Cloud publisher is signing automatically. Keep PLUMBER_REQUIRE_SIGNED_POLICIES disabled on a live Cloud-connected fleet until the Cloud endpoint emits these V2 bundles and the corresponding public keyring is installed.
+
+For backwards compatibility, a legacy SHA-256 digest is still accepted only when no publisher key or strict/keyring enforcement is configured. It detects accidental changes but does **not** authenticate the publisher.
 
 ## 10. Signed tenant identity and replay protection
 
