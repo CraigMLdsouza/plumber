@@ -1,0 +1,38 @@
+# Changelog
+
+All notable changes to Plumber are recorded here.
+
+## 0.2.2 — 2026-12-19
+
+### Added
+- Fixed, operator-configured multi-upstream routing in Plumber Core. Route by path prefix to different model providers, MCP HTTP services, or internal APIs from one Core deployment.
+- Native macOS Apple Silicon (aarch64) Core release binary and Python launcher platform detection.
+- Longest-prefix matching, path-segment boundary matching, optional prefix stripping, query-string preservation, and a default fallback upstream.
+- `PLUMBER_UPSTREAM_ROUTES` JSON environment configuration, plus Helm values and Docker Compose, AWS ECS, Google Cloud Run, and Azure Container Apps examples.
+- Ed25519 policy signing and verification with the offline `plumber-policy` CLI, key IDs, and overlapping trusted-key rotation.
+- Shared Redis/Valkey coordination for distributed rate limits, stateful rule caps, approvals, and signed-tenant nonce replay protection.
+- Signed tenant identity assertions and production-oriented deployment templates for Docker, Kubernetes, ECS/Fargate, Cloud Run, and Azure Container Apps.
+
+### Improved
+- Configured audit files must open successfully before Core accepts traffic; runtime audit serialization and write failures are logged.
+- Response forwarding preserves repeated headers such as `Set-Cookie` and filters hop-by-hop response headers named by `Connection`.
+- Rule path-prefix matching now respects complete path segments.
+- CI covers Rust formatting, Clippy, tests, release build, policy publisher smoke tests, Python 3.10–3.13, Helm rendering, hardened Docker image builds, and multiple real upstream round-trips.
+- Documentation clarifies data-plane/control-plane boundaries, signed-policy integration requirements, shared-state requirements, and operational limitations.
+
+### Operational notes
+- Routes are static startup configuration. Changing a destination requires a controlled configuration rollout.
+- Core does not store provider API keys; trusted clients or ingress layers supply upstream credentials.
+- Local JSONL audit files are not a tamper-evident ledger. Use an external audit sink with retention and access controls where compliance requires it.
+- The offline policy publisher does not replace a hosted Cloud signing service, KMS/HSM integration, automated key distribution, or a transparency log.
+- Production acceptance still requires deployment and load/failure testing in the target customer's cloud account, networking, IAM, secrets, and Redis/Valkey environment.
+
+### Upgrade
+```bash
+python -m pip install --upgrade vaiibu-plumber
+```
+
+Container image:
+```bash
+docker pull ghcr.io/craigmldsouza/plumber-core:0.2.2
+```

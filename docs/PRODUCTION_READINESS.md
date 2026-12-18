@@ -2,21 +2,21 @@
 
 Last reviewed: 2026-12-19  
 Repository: `CraigMLdsouza/plumber`  
-Branch: `main`  
-Reviewed commit: `9cbb25ba6559600e73614469d9e22408ee04c418`
+Main commit reviewed: `f04e7c2739276d4ded446416c95888ccb28ca043`  
+Release candidate: `release/v0.2.2`
 
 This document distinguishes capabilities present in the repository from capabilities that still require integration or operational validation. It is not a claim that every deployment topology has been production-certified.
 
 ## Current verification
 
-The GitHub Actions CI run for the reviewed commit completed successfully:
+The CI run associated with PR #19 (run 143) completed successfully before merge:
 
-- Python 3.10, 3.11, 3.12 and 3.13 test jobs.
-- Rust formatting, Clippy, tests, release build, runtime configuration smoke test and policy-publisher CLI smoke test.
-- Docker image build and real upstream HTTP round-trip smoke test.
-- Helm lint and render plus deployment-manifest validation.
+- Python 3.10, 3.11, 3.12 and 3.13 test jobs; Python 3.12 also built and validated the package distributions.
+- Rust formatting, Clippy, the full test suite, release build, runtime configuration smoke test and policy-publisher CLI smoke test.
+- Production Docker image build and a hardened-container HTTP round-trip through two separately configured upstreams.
+- Helm lint/render, including the route-table configuration, plus deployment-manifest validation.
 
-The release workflow was skipped for this ordinary `main` push, as expected. This does not mean a new release was built or published. The published GitHub release remains v0.2.1; the production capabilities added after that tag are on `main` and need a subsequent versioned release before users can consume them as a released artifact.
+The code is merged to `main` in commit `f04e7c2739276d4ded446416c95888ccb28ca043`. The published release remains v0.2.1 until the v0.2.2 release candidate is tagged and the publishing workflow completes. The release branch aligns Python, Rust and launcher versions and prepares the release workflow and notes; do not describe v0.2.2 as published until the tag and distribution artifacts are verified.
 
 ## Milestone 1 — Production data-plane packaging and deployment
 
@@ -74,7 +74,7 @@ Plumber intentionally does not replay an interrupted approval-gated invocation a
 
 ## Milestone 4 — Release and customer acceptance
 
-Status: pending for the post-v0.2.1 production feature set.
+Status: release candidate prepared; publication and customer acceptance remain pending.
 
 1. Run full CI on the exact release tag and verify all target binaries and the multi-architecture container image.
 2. Publish Python distributions through the configured PyPI Trusted Publisher, GitHub release archives with SHA-256 manifest, and GHCR image tags/digests.
@@ -82,7 +82,7 @@ Status: pending for the post-v0.2.1 production feature set.
 4. Deploy the exact immutable image digest to a staging environment; validate TLS, authentication, signed tenant identity, Redis shared state, policy signing/rotation, readiness, metrics and graceful shutdown.
 5. Run representative load, soak, failover and security tests; record results and known limits before promoting to production.
 
-The current v0.2.1 release must not be described as containing changes that only exist on later `main` commits.
+The current published v0.2.1 release does not contain these post-release capabilities. v0.2.2 is not consumable until its release workflow has published the tag, GitHub assets, PyPI distribution and GHCR image.
 
 ## Known architectural boundaries
 

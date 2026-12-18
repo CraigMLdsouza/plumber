@@ -25,16 +25,13 @@ from vaiibu.plumber.core import (
         ("Linux", "AMD64", "glibc", "x86_64-unknown-linux-gnu"),
         ("Linux", "aarch64", "glibc", "aarch64-unknown-linux-gnu"),
         ("Darwin", "x86_64", None, "x86_64-apple-darwin"),
+        ("Darwin", "arm64", None, "aarch64-apple-darwin"),
+        ("Darwin", "aarch64", None, "aarch64-apple-darwin"),
         ("Windows", "AMD64", None, "x86_64-pc-windows-msvc"),
     ],
 )
 def test_platform_target_mapping(system, machine, libc, expected):
     assert get_platform_target(system, machine, libc) == expected
-
-
-def test_apple_silicon_is_rejected_without_a_prebuilt_binary():
-    with pytest.raises(CoreBinaryError, match="macOS Apple Silicon"):
-        get_platform_target("Darwin", "arm64")
 
 
 def test_musl_linux_is_rejected_with_actionable_message():
