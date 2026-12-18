@@ -25,6 +25,10 @@ properties:
             value: "true"
           - name: PLUMBER_REQUIRE_SIGNED_POLICIES
             value: "false"
+          - name: PLUMBER_TENANT_IDENTITY_REQUIRED
+            value: "false"
+          - name: PLUMBER_TENANT_IDENTITY_MAX_SKEW_SECONDS
+            value: "60"
           - name: PLUMBER_CLOUD_POLICY_PUBLIC_KEY
             value: ""
           - name: PLUMBER_UPSTREAM_URL
@@ -39,6 +43,8 @@ properties:
             secretRef: plumber-cloud-node-token
           - name: PLUMBER_REDIS_URL
             secretRef: plumber-redis-url
+          - name: PLUMBER_TENANT_HMAC_SECRET
+            secretRef: plumber-tenant-hmac-secret
         probes:
           - type: Startup
             httpGet:

@@ -41,11 +41,13 @@ Goal: ensure nodes enforce only authenticated, current, customer-authorized poli
 - [ ] Integrate the Cloud publisher's Ed25519 signing workflow, protected private-key storage, key rotation and overlap/revocation procedure.
 - [ ] Add node registration and revocable per-node identity.
 - [ ] Add mTLS certificate rotation and documented overlap/expiry behavior.
-- [ ] Define the trusted tenant identity boundary; ingress must authenticate the caller, strip caller-provided tenant values and inject the verified tenant identity.
-- [ ] Add explicit proxy-client authentication support or a documented trusted-ingress contract.
+- [x] Add an opt-in HMAC-signed tenant assertion contract; strict mode ignores legacy tenant hints, rejects expired/invalid assertions and forwards only the verified tenant.
+- [x] Add Redis-backed nonce replay protection across Core replicas and tests for valid, tampered, stale, spoofed and replayed assertions.
+- [x] Document the trusted-ingress contract and secret injection in Docker Compose, Helm, ECS, Cloud Run and Azure examples.
+- [ ] Add standard gateway/ingress adapters and support HMAC key IDs with overlapping rotation/revocation.
 - [ ] Add admin API roles/permissions beyond a single shared token.
 - [ ] Add policy versions, monotonic rollback protection, staged activation and rollback to last-known-good.
-- [ ] Add replay protection and expiry to policy packages and node credentials.
+- [ ] Add replay protection and expiry to policy packages and node credentials (tenant assertion replay protection is implemented separately).
 - [ ] Add security integration tests for invalid signatures, unauthorized nodes, revoked identities, expired bundles and tenant spoof attempts.
 
 Existing safeguards: production config checks, admin token authentication, optional Cloud mTLS, private-service deployment guidance and fail-closed policy defaults. These are not substitutes for the remaining controls above.

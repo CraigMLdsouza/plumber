@@ -4,6 +4,12 @@
 {{- if and .Values.sharedStateRequired (not .Values.secrets.redisUrlSecret.name) }}
 {{- fail "secrets.redisUrlSecret.name is required when sharedStateRequired is true" }}
 {{- end }}
+{{- if and .Values.tenantIdentityRequired (not .Values.sharedStateRequired) }}
+{{- fail "sharedStateRequired must be true when tenantIdentityRequired is true" }}
+{{- end }}
+{{- if and .Values.tenantIdentityRequired (not .Values.secrets.tenantHmacSecret.name) }}
+{{- fail "secrets.tenantHmacSecret.name is required when tenantIdentityRequired is true" }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:

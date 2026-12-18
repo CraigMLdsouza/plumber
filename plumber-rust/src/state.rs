@@ -287,6 +287,25 @@ impl RedisBackend {
         }
     }
 
+    /// Atomically reserve a replay nonce for its TTL. Redis SET NX ensures
+    /// exactly one replica accepts a given tenant/nonce pair.
+    async fn remember_nonce(&self, key: &str, ttl: Duration) -> Result<bool, String> {
+        let ttl_ms = ttl.as_millis().clamp(1, i64::MAX as u128) as u64;
+        let args = vec![
+            "SET".into(),
+            key.into(),
+            "1".into(),
+            "NX".into(),
+            "PX".into(),
+            ttl_ms.to_string(),
+        ];
+        match self.command(&args).await? {
+            RespValue::Simple(value) if value == "OK" => Ok(true),
+            RespValue::Bulk(None) => Ok(false),
+            _ => Err("Redis returned an unexpected tenant nonce response".into()),
+        }
+    }
+
     async fn ping(&self) -> bool {
         matches!(
             self.command(&["PING".to_string()]).await,
@@ -449,6 +468,9 @@ enum Backend {
 #[derive(Clone)]
 pub struct StateStore {
     backend: Backend,
+    /// Local nonce cache is shared by clones of a single-process store.
+    /// Production fleets must use Redis for cross-replica replay protection.
+    local_nonces: Arc<Mutex<HashMap<String, Instant>>>,
 }
 
 impl Default for StateStore {
@@ -459,7 +481,10 @@ impl StateStore {
     /// Create a process-local store. Suitable for development and single-node
     /// deployments only; production fleets should configure Redis/Valkey.
     pub fn new() -> Self {
-        Self { backend: Backend::Memory(Arc::new(Mutex::new(HashMap::new()))) }
+        Self {
+            backend: Backend::Memory(Arc::new(Mutex::new(HashMap::new()))),
+            local_nonces: Arc::new(Mutex::new(HashMap::new())),
+        }
     }
 
     /// Connect and authenticate to Redis/Valkey, then verify it with PING
@@ -470,7 +495,10 @@ impl StateStore {
         if !backend.ping().await {
             return Err("Redis/Valkey did not pass its startup health check".into());
         }
-        Ok(Self { backend: Backend::Redis(backend) })
+        Ok(Self {
+            backend: Backend::Redis(backend),
+            local_nonces: Arc::new(Mutex::new(HashMap::new())),
+        })
     }
 
     pub fn is_shared(&self) -> bool {
@@ -561,6 +589,38 @@ impl StateStore {
         match &self.backend {
             Backend::Memory(_) => Ok(()),
             Backend::Redis(redis) => redis.prune_pending_approvals().await,
+        }
+    }
+
+
+    /// Reserve a tenant identity nonce exactly once until its timestamp
+    /// validity window has elapsed. The stored key is a digest, not the raw
+    /// tenant or nonce value.
+    pub async fn remember_tenant_nonce(
+        &self,
+        tenant: &str,
+        nonce: &str,
+        ttl: Duration,
+    ) -> Result<bool, String> {
+        let mut hasher = Sha256::new();
+        hasher.update(b"plumber-tenant-nonce:v1\0");
+        hasher.update(tenant.as_bytes());
+        hasher.update([0]);
+        hasher.update(nonce.as_bytes());
+        let key = format!("plumber:tenant-identity:v1:{}", hex::encode(hasher.finalize()));
+
+        match &self.backend {
+            Backend::Redis(redis) => redis.remember_nonce(&key, ttl).await,
+            Backend::Memory(_) => {
+                let now = Instant::now();
+                let mut nonces = self.local_nonces.lock().unwrap_or_else(|p| p.into_inner());
+                nonces.retain(|_, expiry| *expiry > now);
+                if nonces.contains_key(&key) {
+                    return Ok(false);
+                }
+                nonces.insert(key, now + ttl);
+                Ok(true)
+            }
         }
     }
 
@@ -692,6 +752,31 @@ mod tests {
             Some("approved")
         );
         assert!(!one.decide_pending_approval(&info.id, "denied").await.unwrap());
+    }
+
+
+    #[tokio::test]
+    async fn local_nonce_can_only_be_reserved_once_and_expires() {
+        let store = StateStore::new();
+        assert!(store.remember_tenant_nonce("tenant-a", "nonce-1234567890", Duration::from_millis(20)).await.unwrap());
+        assert!(!store.remember_tenant_nonce("tenant-a", "nonce-1234567890", Duration::from_millis(20)).await.unwrap());
+        assert!(store.remember_tenant_nonce("tenant-b", "nonce-1234567890", Duration::from_millis(20)).await.unwrap());
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(store.remember_tenant_nonce("tenant-a", "nonce-1234567890", Duration::from_millis(20)).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn redis_nonce_reservation_is_shared_across_independent_stores() {
+        let redis_url = match std::env::var("PLUMBER_TEST_REDIS_URL") {
+            Ok(value) => value,
+            Err(_) => return,
+        };
+        let one = StateStore::connect(&redis_url).await.unwrap();
+        let two = StateStore::connect(&redis_url).await.unwrap();
+        let nonce = format!("nonce-{}", uuid::Uuid::new_v4());
+        assert!(one.remember_tenant_nonce("tenant-a", &nonce, Duration::from_secs(30)).await.unwrap());
+        assert!(!two.remember_tenant_nonce("tenant-a", &nonce, Duration::from_secs(30)).await.unwrap());
+        assert!(two.remember_tenant_nonce("tenant-b", &nonce, Duration::from_secs(30)).await.unwrap());
     }
 
     #[tokio::test]

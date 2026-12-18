@@ -18,6 +18,8 @@
         { "name": "PLUMBER_ENV", "value": "production" },
         { "name": "PLUMBER_SHARED_STATE_REQUIRED", "value": "true" },
         { "name": "PLUMBER_REQUIRE_SIGNED_POLICIES", "value": "false" },
+        { "name": "PLUMBER_TENANT_IDENTITY_REQUIRED", "value": "false" },
+        { "name": "PLUMBER_TENANT_IDENTITY_MAX_SKEW_SECONDS", "value": "60" },
         { "name": "PLUMBER_CLOUD_POLICY_PUBLIC_KEY", "value": "" },
         { "name": "PLUMBER_UPSTREAM_URL", "value": "https://generativelanguage.googleapis.com" },
         { "name": "PLUMBER_NODE_ID", "value": "plumber-ecs" },
@@ -27,7 +29,8 @@
       "secrets": [
         { "name": "PLUMBER_ADMIN_TOKEN", "valueFrom": "arn:aws:secretsmanager:REGION:ACCOUNT_ID:secret:plumber/admin-token" },
         { "name": "PLUMBER_CLOUD_NODE_TOKEN", "valueFrom": "arn:aws:secretsmanager:REGION:ACCOUNT_ID:secret:plumber/cloud-node-token" },
-        { "name": "PLUMBER_REDIS_URL", "valueFrom": "arn:aws:secretsmanager:REGION:ACCOUNT_ID:secret:plumber/redis-url" }
+        { "name": "PLUMBER_REDIS_URL", "valueFrom": "arn:aws:secretsmanager:REGION:ACCOUNT_ID:secret:plumber/redis-url" },
+        { "name": "PLUMBER_TENANT_HMAC_SECRET", "valueFrom": "arn:aws:secretsmanager:REGION:ACCOUNT_ID:secret:plumber/tenant-hmac-secret" }
       ],
       "healthCheck": {
         "command": ["CMD-SHELL", "curl --fail --silent http://127.0.0.1:8080/readyz || exit 1"],

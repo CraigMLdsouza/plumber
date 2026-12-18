@@ -33,13 +33,18 @@ Create secrets outside Helm (for example with External Secrets Operator, Sealed 
 ~~~bash
 kubectl create secret generic plumber-core-admin --from-literal=token="$PLUMBER_ADMIN_TOKEN"
 kubectl create secret generic plumber-core-cloud --from-literal=token="$PLUMBER_CLOUD_NODE_TOKEN"
+kubectl create secret generic plumber-core-tenant-hmac --from-literal=secret="$PLUMBER_TENANT_HMAC_SECRET"
 helm upgrade --install plumber ./deploy/kubernetes/helm \
   --set config.upstreamUrl=https://generativelanguage.googleapis.com \
   --set config.cloudUrl=https://YOUR-PLUMBER-CLOUD \
   --set config.requireSignedPolicies=true \
   --set config.cloudPolicyPublicKey="$PLUMBER_CLOUD_POLICY_PUBLIC_KEY" \
   --set secrets.adminTokenSecret.name=plumber-core-admin \
-  --set secrets.cloudNodeTokenSecret.name=plumber-core-cloud
+  --set secrets.cloudNodeTokenSecret.name=plumber-core-cloud \
+  --set sharedStateRequired=true \
+  --set tenantIdentityRequired=true \
+  --set config.tenantIdentityMaxSkewSeconds=60 \
+  --set secrets.tenantHmacSecret.name=plumber-core-tenant-hmac
 ~~~
 
 For local-only operation, leave config.cloudUrl empty and omit the Cloud token secret. Use TLS at your ingress / Gateway API implementation. Keep the Service private unless you intend to expose the proxy.
@@ -50,7 +55,7 @@ For local-only operation, leave config.cloudUrl empty and omit the Cloud token s
 
 Use deploy/cloud/aws/ecs-task-definition.json as a task-definition starting point. Replace account, region, image version, upstream, and Secrets Manager ARNs. Create the ECS service in private subnets and attach an internal Application Load Balancer. Keep the task role least-privilege.
 
-The sample enables a read-only root filesystem, container health checks, awslogs, and Secrets Manager injection. When Cloud sync is enabled, provide HTTPS PLUMBER_CLOUD_URL and a node-specific PLUMBER_CLOUD_NODE_TOKEN. Add `PLUMBER_REDIS_URL` to the task definition's Secrets Manager injection and set `PLUMBER_SHARED_STATE_REQUIRED=true` for shared counters. Redis-backed approval coordination permits multiple Core tasks when every task uses the same Redis backend. A task restart still interrupts its in-flight approval-gated request; do not automatically retry that invocation.
+The sample enables a read-only root filesystem, container health checks, awslogs, and Secrets Manager injection. When Cloud sync is enabled, provide HTTPS PLUMBER_CLOUD_URL and a node-specific PLUMBER_CLOUD_NODE_TOKEN. Add `PLUMBER_REDIS_URL` to the task definition's Secrets Manager injection and set `PLUMBER_SHARED_STATE_REQUIRED=true` for shared counters. For signed tenant identity, set `PLUMBER_TENANT_IDENTITY_REQUIRED=true` and inject `PLUMBER_TENANT_HMAC_SECRET` from a separate Secrets Manager secret. Redis-backed approval coordination permits multiple Core tasks when every task uses the same Redis backend. A task restart still interrupts its in-flight approval-gated request; do not automatically retry that invocation.
 
 ## 4. Google Cloud Run
 
@@ -60,7 +65,7 @@ Apply deploy/cloud/gcp/cloud-run.yaml after replacing image version, upstream UR
 gcloud run services replace deploy/cloud/gcp/cloud-run.yaml --region YOUR_REGION
 ~~~
 
-Cloud Run's local filesystem is ephemeral. Leave the file audit path unset and send metadata telemetry to Plumber Cloud, or integrate an external audit sink. Use a managed standalone Redis/Valkey endpoint (cluster-mode disabled or a compatible primary endpoint) and set `PLUMBER_REDIS_URL` from Secret Manager to share rate limits and stateful counters. Set `PLUMBER_SHARED_STATE_REQUIRED=true` in the container. Keep max instances at 1 while human-approval rules are enabled; approval persistence is not distributed yet.
+Cloud Run's local filesystem is ephemeral. Leave the file audit path unset and send metadata telemetry to Plumber Cloud, or integrate an external audit sink. Use a managed standalone Redis/Valkey endpoint (cluster-mode disabled or a compatible primary endpoint) and set `PLUMBER_REDIS_URL` from Secret Manager to share rate limits, stateful counters and tenant assertion replay protection. Set `PLUMBER_SHARED_STATE_REQUIRED=true` in the container. If enabling signed tenant identity, also inject `PLUMBER_TENANT_HMAC_SECRET` from Secret Manager and set `PLUMBER_TENANT_IDENTITY_REQUIRED=true`. Keep max instances at 1 while human-approval rules are enabled; approval persistence is not distributed yet.
 
 ## 5. Azure Container Apps
 
@@ -68,12 +73,12 @@ Use deploy/cloud/azure/container-app.yaml as a revision template. Create the Con
 
 ~~~bash
 az containerapp secret set -n plumber-core -g YOUR_RESOURCE_GROUP \
-  --secrets plumber-admin-token="$PLUMBER_ADMIN_TOKEN" plumber-cloud-node-token="$PLUMBER_CLOUD_NODE_TOKEN" plumber-redis-url="$PLUMBER_REDIS_URL"
+  --secrets plumber-admin-token="$PLUMBER_ADMIN_TOKEN" plumber-cloud-node-token="$PLUMBER_CLOUD_NODE_TOKEN" plumber-redis-url="$PLUMBER_REDIS_URL" plumber-tenant-hmac-secret="$PLUMBER_TENANT_HMAC_SECRET"
 az containerapp update -n plumber-core -g YOUR_RESOURCE_GROUP \
   --yaml deploy/cloud/azure/container-app.yaml
 ~~~
 
-Keep ingress internal and route through your approved internal gateway. The template defines startup, liveness, and readiness probes and pins min/max replicas to 1 by default. Supply a managed standalone Redis/Valkey URL through the `plumber-redis-url` secret and set `PLUMBER_SHARED_STATE_REQUIRED=true` to share counters across nodes. Keep one replica while human-approval rules are enabled because approval state is still process-local. Use an external audit/log sink or Plumber Cloud telemetry; do not rely on ephemeral container storage.
+Keep ingress internal and route through your approved internal gateway. The template defines startup, liveness, and readiness probes and pins min/max replicas to 1 by default. Supply a managed standalone Redis/Valkey URL through the `plumber-redis-url` secret and set `PLUMBER_SHARED_STATE_REQUIRED=true` to share counters, approval decisions and tenant nonce replay protection across nodes. When signed identity is enabled, inject the `plumber-tenant-hmac-secret` secret and set `PLUMBER_TENANT_IDENTITY_REQUIRED=true`. Keep one replica while human-approval rules are enabled because approval state is still process-local. Use an external audit/log sink or Plumber Cloud telemetry; do not rely on ephemeral container storage.
 
 ## 6. Python application integration
 
@@ -96,7 +101,8 @@ For non-Python clients, point the provider base URL or MCP server URL at the Cor
 ## 7. Production checklist
 
 - Terminate external TLS at an approved ingress/load balancer; keep Core on a private network.
-- Overwrite caller-supplied tenant identity at a trusted authentication boundary. X-Tenant-ID and tenant= are not authentication.
+- For signed tenant identity, set `PLUMBER_TENANT_IDENTITY_REQUIRED=true`, inject a random `PLUMBER_TENANT_HMAC_SECRET` (minimum 32 bytes), and configure your trusted ingress to strip client-supplied Plumber identity headers before signing. In this mode Core ignores legacy `X-Tenant-ID` and `?tenant=` values and rejects unsigned, expired and replayed assertions.
+- When signed tenant identity is disabled, treat `X-Tenant-ID` and `?tenant=` as untrusted hints only. The trusted ingress must overwrite them from its authenticated identity.
 - Set PLUMBER_ENV=production. Core refuses to start without PLUMBER_UPSTREAM_URL, rejects unauthenticated admin mode, and requires HTTPS plus a node token when Cloud sync is configured.
 - Use PLUMBER_ADMIN_TOKEN from a secret manager.
 - When Cloud sync is enabled in production, use HTTPS and a node token. mTLS is available through certificate/key/CA file settings.
@@ -105,7 +111,7 @@ For non-Python clients, point the provider base URL or MCP server URL at the Cor
 - Keep audit files on durable storage or send metadata-only telemetry to an approved destination. Define retention and rotation.
 - Pin images by release version and preferably OCI digest; promote the same image between environments.
 - Configure Redis/Valkey for shared global rate limits and stateful rule caps, and set `PLUMBER_SHARED_STATE_REQUIRED=true` so Core refuses an accidental in-memory fallback.
-- Keep one replica when `require-approval` rules are enabled; pending approval records are still process-local.
+- Configure shared Redis/Valkey with `PLUMBER_SHARED_STATE_REQUIRED=true` before scaling Core replicas; global limits, stateful caps, approvals and signed-identity nonce replay checks share that backend. In-flight requests still terminate on a Core restart and are never replayed automatically.
 - Load-test with real upstream latency, model payload sizes, provider timeouts, and expected concurrency.
 
 ## 9. Authenticated policy bundles
@@ -132,6 +138,65 @@ The bundle's `signature` field uses this format:
 The signed message is domain-separated with `plumber-policy-bundle:v1\0`, followed by the version and canonical rules JSON, each preceded by an unsigned 64-bit big-endian byte length. Canonical rules JSON uses lexicographically sorted object keys and compact UTF-8 JSON. Core verifies the signature before replacing its live rule snapshot.
 
 For rollout compatibility, strict verification is opt-in in this release. With strict mode disabled and no pinned public key, a legacy SHA-256 bundle digest is still accepted as an integrity check only; it does **not** authenticate the publisher. When a pinned public key is configured, a valid Ed25519 signature is required for every bundle. When strict mode is enabled, unsigned or legacy-digest-only bundles are rejected.
+
+## 14. Signed tenant identity and replay protection
+
+Core can optionally require a short-lived HMAC-SHA256 tenant assertion from a trusted ingress. Enable it with `PLUMBER_TENANT_IDENTITY_REQUIRED=true` and inject a high-entropy `PLUMBER_TENANT_HMAC_SECRET` of at least 32 bytes. In production this mode requires Redis and `PLUMBER_SHARED_STATE_REQUIRED=true`; the shared nonce registry prevents the same signed assertion being accepted by different replicas.
+
+The ingress must authenticate the original caller first, remove any caller-supplied `X-Plumber-Tenant-*` headers, choose the tenant from its verified identity, generate a fresh cryptographically random nonce, and sign the assertion. Clients must never receive the HMAC secret. Keep Core behind private ingress/network policy; the HMAC assertion authenticates the ingress-to-Core identity claim, not arbitrary direct public access to Core.
+
+Required headers:
+
+- `X-Plumber-Tenant-Id`: tenant ID, 1–128 ASCII characters from letters, digits, dot, underscore, colon or hyphen.
+- `X-Plumber-Tenant-Timestamp`: Unix timestamp in seconds.
+- `X-Plumber-Tenant-Nonce`: fresh base64url/URL-safe nonce, 16–128 characters using letters, digits, underscore or hyphen.
+- `X-Plumber-Tenant-Signature`: lowercase or uppercase hex HMAC-SHA256 signature (32 bytes).
+
+The exact signed byte sequence is:
+
+1. UTF-8 bytes `plumber-tenant-identity:v1` followed by a NUL byte.
+2. Tenant byte length as unsigned 64-bit big-endian, then tenant UTF-8 bytes.
+3. Timestamp as signed 64-bit big-endian, then nonce byte length as unsigned 64-bit big-endian and nonce UTF-8 bytes.
+
+Example signing helper for a trusted Python ingress:
+
+~~~python
+import hashlib
+import hmac
+import secrets
+import time
+
+def plumber_tenant_headers(tenant_id: str, shared_secret: str) -> dict[str, str]:
+    tenant = tenant_id.encode("utf-8")
+    timestamp = int(time.time())
+    nonce = secrets.token_urlsafe(24).rstrip("=")
+    nonce_bytes = nonce.encode("ascii")
+
+    message = (
+        b"plumber-tenant-identity:v1\0"
+        + len(tenant).to_bytes(8, "big")
+        + tenant
+        + timestamp.to_bytes(8, "big", signed=True)
+        + len(nonce_bytes).to_bytes(8, "big")
+        + nonce_bytes
+    )
+    signature = hmac.new(
+        shared_secret.encode("utf-8"), message, hashlib.sha256
+    ).hexdigest()
+
+    return {
+        "X-Plumber-Tenant-Id": tenant_id,
+        "X-Plumber-Tenant-Timestamp": str(timestamp),
+        "X-Plumber-Tenant-Nonce": nonce,
+        "X-Plumber-Tenant-Signature": signature,
+    }
+~~~
+
+The timestamp must be within `PLUMBER_TENANT_IDENTITY_MAX_SKEW_SECONDS` (default 60, maximum 600). Core reserves each tenant/nonce pair using Redis `SET NX PX`, retaining it for the full possible acceptance window plus a small margin. A duplicate assertion returns `401 tenant_identity_invalid`; if the replay-protection store is unavailable, Core returns `503 tenant_identity_backend_unavailable` and does not forward the request.
+
+When signed mode is enabled, legacy `X-Tenant-ID` and `?tenant=` are ignored. On successful authentication Core uses the signed tenant for policies and emits the verified value to the upstream as `X-Plumber-Authenticated-Tenant`; inbound tenant identity headers are stripped before forwarding. When signed mode is disabled, legacy behavior remains for compatibility and should only be used behind a trusted ingress that overwrites tenant hints.
+
+The HMAC secret is a fleet trust root. Rotate it as a coordinated ingress/Core deployment; this first version does not support key IDs or overlapping old/new secrets. Use a new secret only after all relevant ingress signers and Core nodes have been updated together.
 
 ## 11. Shared human approvals
 
@@ -180,6 +245,9 @@ Environment variables override YAML settings:
 | PLUMBER_AUDIT_PATH | Local JSONL audit path; empty disables file output |
 | PLUMBER_REDIS_URL | Optional Redis/Valkey connection URL; use `rediss://` in production |
 | PLUMBER_SHARED_STATE_REQUIRED | Refuse startup without Redis/Valkey when `true` |
+| PLUMBER_TENANT_IDENTITY_REQUIRED | Require signed HMAC tenant assertions; no legacy tenant fallback |
+| PLUMBER_TENANT_HMAC_SECRET | Shared ingress/Core HMAC secret (minimum 32 bytes; keep in a secret manager) |
+| PLUMBER_TENANT_IDENTITY_MAX_SKEW_SECONDS | Allowed timestamp skew (1–600 seconds; default 60) |
 | PLUMBER_CLOUD_URL | Optional Plumber Cloud base URL |
 | PLUMBER_CLOUD_POLL_SECONDS | Policy / telemetry polling interval |
 | PLUMBER_CLOUD_NODE_TOKEN | Per-node Cloud token |

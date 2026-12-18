@@ -26,6 +26,10 @@ spec:
               value: "true"
             - name: PLUMBER_REQUIRE_SIGNED_POLICIES
               value: "false"
+            - name: PLUMBER_TENANT_IDENTITY_REQUIRED
+              value: "false"
+            - name: PLUMBER_TENANT_IDENTITY_MAX_SKEW_SECONDS
+              value: "60"
             - name: PLUMBER_CLOUD_POLICY_PUBLIC_KEY
               value: ""
             - name: PLUMBER_UPSTREAM_URL
@@ -48,6 +52,11 @@ spec:
               valueFrom:
                 secretKeyRef:
                   name: plumber-redis-url
+                  key: latest
+            - name: PLUMBER_TENANT_HMAC_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: plumber-tenant-hmac-secret
                   key: latest
           startupProbe:
             httpGet:
