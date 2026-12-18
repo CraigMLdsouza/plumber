@@ -24,3 +24,8 @@ failures.log
 leads_scored.csv
 leads_rejected.csv
 summary.txt
+
+# Environment secrets
+.env
+.env.*
+!.env.example

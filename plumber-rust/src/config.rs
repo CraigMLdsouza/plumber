@@ -4,7 +4,7 @@
 //! phone-home. Everything is driven by this local config file.
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 pub fn default_true() -> bool {
@@ -229,12 +229,127 @@ pub fn validate_rules(rules: &[Rule]) -> Result<(), String> {
     Ok(())
 }
 
+
+fn non_empty_environment_value(value: &str) -> Option<String> {
+    if value.trim().is_empty() {
+        None
+    } else {
+        Some(value.to_string())
+    }
+}
+
+fn parse_environment_value<T>(
+    vars: &HashMap<String, String>,
+    key: &str,
+) -> Result<Option<T>, String>
+where
+    T: std::str::FromStr,
+    T::Err: std::fmt::Display,
+{
+    vars.get(key)
+        .map(|value| {
+            value
+                .parse::<T>()
+                .map_err(|error| format!("{key} has invalid value '{value}': {error}"))
+        })
+        .transpose()
+}
+
 impl Config {
     pub fn load(path: &Path) -> Result<Config, Box<dyn std::error::Error>> {
         let text = std::fs::read_to_string(path)?;
         let cfg: Config = serde_yaml::from_str(&text)?;
         cfg.validate()?;
         Ok(cfg)
+    }
+
+
+    /// Apply cloud-native environment overrides. Environment values take
+    /// precedence over YAML so secrets and platform-specific settings can be
+    /// injected by Docker, Kubernetes, ECS, Cloud Run, or Container Apps.
+    pub fn apply_environment(&mut self) -> Result<(), Box<dyn std::error::Error>> {
+        let vars: HashMap<String, String> = std::env::vars().collect();
+        self.apply_environment_map(&vars).map_err(|message| -> Box<dyn std::error::Error> {
+            Box::new(std::io::Error::new(std::io::ErrorKind::InvalidInput, message))
+        })?;
+        Ok(())
+    }
+
+    fn apply_environment_map(&mut self, vars: &HashMap<String, String>) -> Result<(), String> {
+        if let Some(value) = vars.get("PLUMBER_LISTEN") {
+            self.listen = value.clone();
+        }
+        if let Some(value) = vars.get("PLUMBER_UPSTREAM_URL") {
+            self.upstream_url = value.clone();
+        }
+        if let Some(value) = parse_environment_value::<bool>(vars, "PLUMBER_FAIL_CLOSED")? {
+            self.fail_closed = value;
+        }
+        if let Some(value) = parse_environment_value::<usize>(vars, "PLUMBER_RATE_LIMIT_PER_MINUTE")? {
+            self.rate_limit_per_minute = value;
+        }
+        if let Some(value) = parse_environment_value::<usize>(vars, "PLUMBER_MAX_BODY_BYTES")? {
+            self.max_body_bytes = value;
+        }
+        if let Some(value) = vars.get("PLUMBER_NODE_ID") {
+            self.node_id = value.clone();
+        }
+        if let Some(value) = vars.get("PLUMBER_AUDIT_PATH") {
+            self.audit_path = non_empty_environment_value(value);
+        }
+        if let Some(value) = vars.get("PLUMBER_CLOUD_URL") {
+            self.cloud_url = non_empty_environment_value(value);
+        }
+        if let Some(value) = parse_environment_value::<u64>(vars, "PLUMBER_CLOUD_POLL_SECONDS")? {
+            self.cloud_poll_seconds = value;
+        }
+        if let Some(value) = vars.get("PLUMBER_CLOUD_NODE_TOKEN") {
+            self.cloud_node_token = non_empty_environment_value(value);
+        }
+        if let Some(value) = vars.get("PLUMBER_CLOUD_CLIENT_CERT_PEM") {
+            self.cloud_client_cert_pem = non_empty_environment_value(value);
+        }
+        if let Some(value) = vars.get("PLUMBER_CLOUD_CLIENT_KEY_PEM") {
+            self.cloud_client_key_pem = non_empty_environment_value(value);
+        }
+        if let Some(value) = vars.get("PLUMBER_CLOUD_CA_PEM") {
+            self.cloud_ca_pem = non_empty_environment_value(value);
+        }
+        if let Some(value) = parse_environment_value::<u64>(vars, "PLUMBER_HITL_TTL_SECONDS")? {
+            self.hitl_ttl_seconds = value;
+        }
+        if let Some(value) = vars.get("PLUMBER_ADMIN_TOKEN") {
+            self.admin_token = non_empty_environment_value(value);
+        }
+        if let Some(value) = parse_environment_value::<bool>(vars, "PLUMBER_ADMIN_ALLOW_UNAUTHENTICATED")? {
+            self.admin_allow_unauthenticated = value;
+        }
+        if let Some(value) = vars.get("PLUMBER_HITL_WEBHOOK_URL") {
+            self.hitl_webhook_url = non_empty_environment_value(value);
+        }
+
+        let production = vars.get("PLUMBER_ENV").is_some_and(|value| {
+            value.eq_ignore_ascii_case("prod") || value.eq_ignore_ascii_case("production")
+        });
+        if production && self.admin_allow_unauthenticated {
+            return Err(
+                "PLUMBER_ADMIN_ALLOW_UNAUTHENTICATED cannot be enabled in production".into()
+            );
+        }
+        if production {
+            if self.upstream_url.trim().is_empty() {
+                return Err("PLUMBER_UPSTREAM_URL is required in production".into());
+            }
+            if let Some(url) = &self.cloud_url {
+                if !url.to_ascii_lowercase().starts_with("https://") {
+                    return Err("PLUMBER_CLOUD_URL must use HTTPS in production".into());
+                }
+                if self.cloud_node_token.as_deref().unwrap_or_default().trim().is_empty() {
+                    return Err("PLUMBER_CLOUD_NODE_TOKEN is required when Plumber Cloud is enabled in production".into());
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn validate(&self) -> Result<(), Box<dyn std::error::Error>> {
@@ -273,6 +388,11 @@ impl Config {
         }
         if !self.node_id.trim().is_empty() {
             return self.node_id.clone();
+        }
+        if let Ok(hostname) = std::env::var("HOSTNAME") {
+            if !hostname.trim().is_empty() {
+                return hostname;
+            }
         }
         "plumber-node-1".to_string()
     }
@@ -357,6 +477,67 @@ mod tests {
     fn config_rejects_zero_body_limit() {
         let cfg = Config { max_body_bytes: 0, ..Config::default() };
         assert!(cfg.validate().is_err());
+    }
+
+
+    #[test]
+    fn environment_overrides_yaml_and_parses_typed_values() {
+        let mut cfg = Config::default();
+        let vars = HashMap::from([
+            ("PLUMBER_LISTEN".to_string(), "0.0.0.0:8080".to_string()),
+            ("PLUMBER_UPSTREAM_URL".to_string(), "https://api.example.test".to_string()),
+            ("PLUMBER_FAIL_CLOSED".to_string(), "false".to_string()),
+            ("PLUMBER_RATE_LIMIT_PER_MINUTE".to_string(), "120".to_string()),
+            ("PLUMBER_NODE_ID".to_string(), "node-a".to_string()),
+            ("PLUMBER_CLOUD_URL".to_string(), "https://cloud.example.test".to_string()),
+            ("PLUMBER_CLOUD_NODE_TOKEN".to_string(), "test-token".to_string()),
+        ]);
+        cfg.apply_environment_map(&vars).unwrap();
+        assert_eq!(cfg.listen, "0.0.0.0:8080");
+        assert_eq!(cfg.upstream_url, "https://api.example.test");
+        assert!(!cfg.fail_closed);
+        assert_eq!(cfg.rate_limit_per_minute, 120);
+        assert_eq!(cfg.node_id, "node-a");
+        assert_eq!(cfg.cloud_url.as_deref(), Some("https://cloud.example.test"));
+        assert_eq!(cfg.cloud_node_token.as_deref(), Some("test-token"));
+    }
+
+    #[test]
+    fn invalid_environment_values_fail_closed() {
+        let mut cfg = Config::default();
+        let vars = HashMap::from([
+            ("PLUMBER_RATE_LIMIT_PER_MINUTE".to_string(), "many".to_string()),
+        ]);
+        assert!(cfg.apply_environment_map(&vars).unwrap_err().contains("PLUMBER_RATE_LIMIT_PER_MINUTE"));
+    }
+
+    #[test]
+    fn production_requires_an_upstream_url() {
+        let mut cfg = Config::default();
+        let vars = HashMap::from([
+            ("PLUMBER_ENV".to_string(), "production".to_string()),
+        ]);
+        assert!(cfg.apply_environment_map(&vars).unwrap_err().contains("PLUMBER_UPSTREAM_URL"));
+    }
+
+    #[test]
+    fn production_rejects_unauthenticated_admin_and_insecure_cloud() {
+        let mut cfg = Config::default();
+        let open_admin = HashMap::from([
+            ("PLUMBER_ENV".to_string(), "production".to_string()),
+            ("PLUMBER_UPSTREAM_URL".to_string(), "https://api.example.test".to_string()),
+            ("PLUMBER_ADMIN_ALLOW_UNAUTHENTICATED".to_string(), "true".to_string()),
+        ]);
+        assert!(cfg.apply_environment_map(&open_admin).unwrap_err().contains("cannot be enabled"));
+
+        let mut cfg = Config::default();
+        let insecure_cloud = HashMap::from([
+            ("PLUMBER_ENV".to_string(), "production".to_string()),
+            ("PLUMBER_UPSTREAM_URL".to_string(), "https://api.example.test".to_string()),
+            ("PLUMBER_CLOUD_URL".to_string(), "http://cloud.example.test".to_string()),
+            ("PLUMBER_CLOUD_NODE_TOKEN".to_string(), "token".to_string()),
+        ]);
+        assert!(cfg.apply_environment_map(&insecure_cloud).unwrap_err().contains("HTTPS"));
     }
 
     #[test]

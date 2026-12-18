@@ -1,0 +1,59 @@
+replicaCount: 1
+strategy:
+  type: Recreate
+
+image:
+  repository: ghcr.io/craigmldsouza/plumber-core
+  tag: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+nameOverride: ""
+fullnameOverride: ""
+
+service:
+  type: ClusterIP
+  port: 8080
+
+config:
+  upstreamUrl: ""
+  failClosed: true
+  rateLimitPerMinute: 0
+  maxBodyBytes: 1048576
+  cloudUrl: ""
+  cloudPollSeconds: 15
+  hitlTtlSeconds: 300
+  rules: []
+
+secrets:
+  adminTokenSecret:
+    name: ""
+    key: token
+  cloudNodeTokenSecret:
+    name: ""
+    key: token
+
+persistence:
+  enabled: true
+  storageClassName: ""
+  accessModes:
+    - ReadWriteOnce
+  size: 8Gi
+
+podAnnotations: {}
+extraEnv: []
+extraVolumes: []
+extraVolumeMounts: []
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+resources:
+  requests:
+    cpu: 250m
+    memory: 256Mi
+  limits:
+    cpu: "2"
+    memory: 1Gi
+
+terminationGracePeriodSeconds: 30

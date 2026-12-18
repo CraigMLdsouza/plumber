@@ -1,0 +1,58 @@
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: plumber-core
+  annotations:
+    run.googleapis.com/ingress: internal
+spec:
+  template:
+    metadata:
+      annotations:
+        autoscaling.knative.dev/minScale: "1"
+        autoscaling.knative.dev/maxScale: "1"
+        run.googleapis.com/cpu-throttling: "false"
+    spec:
+      containerConcurrency: 80
+      timeoutSeconds: 300
+      containers:
+        - image: ghcr.io/craigmldsouza/plumber-core:VERSION
+          ports:
+            - name: http1
+              containerPort: 8080
+          env:
+            - name: PLUMBER_ENV
+              value: production
+            - name: PLUMBER_UPSTREAM_URL
+              value: https://generativelanguage.googleapis.com
+            - name: PLUMBER_FAIL_CLOSED
+              value: "true"
+            - name: PLUMBER_CLOUD_URL
+              value: https://YOUR-PLUMBER-CLOUD
+            - name: PLUMBER_ADMIN_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: plumber-admin-token
+                  key: latest
+            - name: PLUMBER_CLOUD_NODE_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: plumber-cloud-node-token
+                  key: latest
+          startupProbe:
+            httpGet:
+              path: /readyz
+              port: 8080
+            periodSeconds: 2
+            failureThreshold: 30
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: 8080
+            periodSeconds: 10
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8080
+            periodSeconds: 5
+            failureThreshold: 3

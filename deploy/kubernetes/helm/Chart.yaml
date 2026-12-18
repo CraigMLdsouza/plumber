@@ -1,0 +1,7 @@
+apiVersion: v2
+name: plumber-core
+description: Plumber Rust data-plane proxy for governed HTTP and MCP traffic.
+type: application
+version: 0.1.0
+appVersion: "0.2.1"
+kubeVersion: ">=1.25.0-0"
