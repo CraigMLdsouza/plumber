@@ -906,37 +906,57 @@ def validate_input(
                     _validate_scalar_value(f"{field}[{i}]", elem, items_type)
             else:
                 _validate_scalar_value(field, value, declared_type)
-        except OutputContractError as e:
-            raise InputContractError(str(e))
+        except OutputContractError as exc:
+            raise InputContractError(str(exc)) from exc
 
-        if isinstance(spec, dict) and declared_type in ("integer", "float"):
-            minimum = spec.get("minimum")
-            maximum = spec.get("maximum")
-            if minimum is not None and value < minimum:
+        if isinstance(spec, dict):
+            if declared_type in ("integer", "float"):
+                minimum = spec.get("minimum")
+                maximum = spec.get("maximum")
+                if minimum is not None and value < minimum:
+                    raise InputContractError(
+                        f"Input field '{field}' is below minimum {minimum}"
+                    )
+                if maximum is not None and value > maximum:
+                    raise InputContractError(
+                        f"Input field '{field}' is above maximum {maximum}"
+                    )
+
+            measured_length = (
+                len(value) if isinstance(value, (str, list)) else None
+            )
+            if measured_length is not None:
+                min_length = spec.get("min_length")
+                max_length = spec.get("max_length")
+                if min_length is not None and measured_length < min_length:
+                    raise InputContractError(
+                        f"Input field '{field}' is shorter than min_length={min_length}"
+                    )
+                if max_length is not None and measured_length > max_length:
+                    raise InputContractError(
+                        f"Input field '{field}' exceeds max_length={max_length}"
+                    )
+            pattern = spec.get("pattern")
+            if pattern is not None and not re.fullmatch(pattern, value):
                 raise InputContractError(
-                    f"Input field '{field}' is below minimum {minimum}"
-                )
-            if maximum is not None and value > maximum:
-                raise InputContractError(
-                    f"Input field '{field}' is above maximum {maximum}"
+                    f"Input field '{field}' does not match its declared pattern"
                 )
 
     if input_config is not None:
         _validate_input_constraints(input_data, input_config)
 
     # Do not print field values here: input may contain PII, secrets, or
-    # customer payloads. Field names and types are sufficient diagnostics.
+    # customer payloads. Field names and value types are sufficient diagnostics.
     log("Input validated", f"{len(provided)} field(s): {', '.join(sorted(provided))}")
     for key, value in input_data.items():
         log_field(key, f"<{type(value).__name__}>")
 
 
 def prepare_input(input_data: dict, input_config: dict) -> tuple[dict, dict]:
-    """Apply explicitly declared input boundary policies without broad coercion.
+    """Apply contract-declared source mapping and normalization.
 
-    Returns a sanitized copy plus field-name-only diagnostics for the trace.
-    Unknown columns remain rejected by default; configured ignore fields and
-    missing markers are handled only when the behavior opts in.
+    Aliases, ignored columns, null markers, coercion, and string normalization
+    are explicit per field. Unknown columns remain rejected unless configured.
     """
     if not isinstance(input_data, dict):
         raise InputContractError(f"Input must be a dict, got {type(input_data).__name__}")
@@ -946,6 +966,26 @@ def prepare_input(input_data: dict, input_config: dict) -> tuple[dict, dict]:
     ignored_fields = []
     missing_fields = []
     coerced_fields = []
+    aliased_fields = []
+    normalized_fields = []
+
+    # Map known source column aliases to canonical contract field names.
+    for field, spec in schema.items():
+        if not isinstance(spec, dict):
+            continue
+        present_aliases = [alias for alias in spec.get("aliases", []) if alias in prepared]
+        if field in prepared and present_aliases:
+            raise InputContractError(
+                f"Input field '{field}' was supplied together with alias column(s): {present_aliases}"
+            )
+        if len(present_aliases) > 1:
+            raise InputContractError(
+                f"Input field '{field}' has more than one configured alias present: {present_aliases}"
+            )
+        if present_aliases:
+            alias = present_aliases[0]
+            prepared[field] = prepared.pop(alias)
+            aliased_fields.append(f"{alias}->{field}")
 
     for field in input_config.get("ignore_fields", []):
         if field in prepared:
@@ -962,9 +1002,14 @@ def prepare_input(input_data: dict, input_config: dict) -> tuple[dict, dict]:
         if field not in prepared or not isinstance(spec, dict):
             continue
 
+        value = prepared[field]
+        if isinstance(value, str) and spec.get("strip", False):
+            value = value.strip()
+            normalized_fields.append(field)
+
         markers = spec.get("missing_values", [])
         if any(
-            type(prepared[field]) is type(marker) and prepared[field] == marker
+            type(value) is type(marker) and value == marker
             for marker in markers
         ):
             if not _is_optional(spec):
@@ -975,40 +1020,46 @@ def prepare_input(input_data: dict, input_config: dict) -> tuple[dict, dict]:
             missing_fields.append(field)
             continue
 
-        if spec.get("coerce", False):
-            value = prepared[field]
-            if isinstance(value, str):
-                raw = value.strip()
-                field_type = _get_field_type(spec)
-                try:
-                    if field_type == "integer":
-                        if not re.fullmatch(r"[+-]?\d+", raw):
-                            raise ValueError("not an integer literal")
-                        prepared[field] = int(raw)
-                    elif field_type == "float":
-                        parsed = float(raw)
-                        if not math.isfinite(parsed):
-                            raise ValueError("not a finite number")
-                        prepared[field] = parsed
-                    elif field_type == "boolean":
-                        normalized = raw.lower()
-                        if normalized in ("true", "yes", "1"):
-                            prepared[field] = True
-                        elif normalized in ("false", "no", "0"):
-                            prepared[field] = False
-                        else:
-                            raise ValueError("not a recognized boolean literal")
-                    if field_type in ("integer", "float", "boolean"):
-                        coerced_fields.append(field)
-                except ValueError as exc:
-                    raise InputContractError(
-                        f"Input field '{field}' cannot be safely coerced to {field_type}: {exc}"
-                    )
+        if spec.get("coerce", False) and isinstance(value, str):
+            raw = value.strip()
+            field_type = _get_field_type(spec)
+            try:
+                if field_type == "integer":
+                    if not re.fullmatch(r"[+-]?\d+", raw):
+                        raise ValueError("not an integer literal")
+                    value = int(raw)
+                elif field_type == "float":
+                    parsed = float(raw)
+                    if not math.isfinite(parsed):
+                        raise ValueError("not a finite number")
+                    value = parsed
+                elif field_type == "boolean":
+                    normalized = raw.lower()
+                    if normalized in ("true", "yes", "1"):
+                        value = True
+                    elif normalized in ("false", "no", "0"):
+                        value = False
+                    else:
+                        raise ValueError("not a recognized boolean literal")
+                if field_type in ("integer", "float", "boolean"):
+                    coerced_fields.append(field)
+            except ValueError as exc:
+                raise InputContractError(
+                    f"Input field '{field}' cannot be safely coerced to {field_type}: {exc}"
+                ) from exc
+
+        if isinstance(value, str) and spec.get("lowercase", False):
+            value = value.lower()
+            normalized_fields.append(field)
+
+        prepared[field] = value
 
     handling = {
         "ignored_fields": sorted(ignored_fields),
         "missing_fields": sorted(missing_fields),
         "coerced_fields": sorted(coerced_fields),
+        "aliased_fields": sorted(aliased_fields),
+        "normalized_fields": sorted(set(normalized_fields)),
         "prompt_fields": (
             list(input_config["prompt_fields"])
             if "prompt_fields" in input_config
@@ -1025,17 +1076,16 @@ def _validate_input_constraints(input_data: dict, input_config: dict) -> None:
         total_field = rule["total"]
         component_fields = rule["components"]
         tolerance = float(rule.get("tolerance", 0))
-        if any(field not in input_data for field in [total_field, *component_fields]):
+        referenced = [total_field, *component_fields]
+        if any(field not in input_data for field in referenced):
             raise InputContractError(
-                f"Input sum_equals rule cannot run because one or more configured fields are missing: "
-                f"{[total_field, *component_fields]}"
+                f"Input sum_equals rule cannot run because configured fields are missing: {referenced}"
             )
         values = [input_data[field] for field in component_fields]
         total = input_data[total_field]
-        if not all(isinstance(value, (int, float)) and not isinstance(value, bool)
-                   for value in [*values, total]):
+        if not all(_finite_number(value) for value in [*values, total]):
             raise InputContractError(
-                f"Input sum_equals rule requires numeric fields: {component_fields} and {total_field}"
+                f"Input sum_equals rule requires numeric fields: {referenced}"
             )
         if not math.isclose(sum(values), total, rel_tol=0.0, abs_tol=tolerance):
             raise InputContractError(
@@ -1045,14 +1095,10 @@ def _validate_input_constraints(input_data: dict, input_config: dict) -> None:
     for rule in rules.get("date_order", []):
         earlier_field = rule["earlier"]
         later_field = rule["later"]
-        if earlier_field not in input_data or later_field not in input_data:
-            raise InputContractError(
-                f"Input date_order rule cannot run because '{earlier_field}' or '{later_field}' is missing"
-            )
         try:
             earlier = datetime.fromisoformat(input_data[earlier_field].replace("Z", "+00:00"))
             later = datetime.fromisoformat(input_data[later_field].replace("Z", "+00:00"))
-        except (TypeError, ValueError, AttributeError) as exc:
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
             raise InputContractError(
                 f"Input date_order rule requires valid ISO8601 fields: {earlier_field}, {later_field}"
             ) from exc
@@ -1066,6 +1112,86 @@ def _validate_input_constraints(input_data: dict, input_config: dict) -> None:
             raise InputContractError(
                 f"Input date_order rule failed: '{later_field}' must be on or after '{earlier_field}'"
             )
+
+    for rule in rules.get("ratio_equals", []):
+        target, numerator, denominator = (
+            rule["field"], rule["numerator"], rule["denominator"]
+        )
+        actual_fields = [target, numerator, denominator]
+        if any(field not in input_data for field in actual_fields):
+            raise InputContractError(
+                f"Input ratio_equals rule cannot run because configured fields are missing: {actual_fields}"
+            )
+        actual = input_data[target]
+        numerator_value = input_data[numerator]
+        denominator_value = input_data[denominator]
+        if not all(_finite_number(value) for value in (actual, numerator_value, denominator_value)):
+            raise InputContractError(
+                f"Input ratio_equals rule requires numeric fields: {actual_fields}"
+            )
+        if denominator_value == 0:
+            raise InputContractError(
+                f"Input ratio_equals rule denominator '{denominator}' cannot be zero"
+            )
+        expected = (
+            (numerator_value / denominator_value) * float(rule.get("multiplier", 100))
+            + float(rule.get("offset", 0))
+        )
+        tolerance = float(rule.get("tolerance", 0))
+        if not math.isclose(actual, expected, rel_tol=0.0, abs_tol=tolerance):
+            raise InputContractError(
+                f"Input ratio_equals rule failed: '{target}' does not match the configured ratio"
+            )
+
+    comparison_ops = {
+        "lt": lambda left, right: left < right,
+        "lte": lambda left, right: left <= right,
+        "gt": lambda left, right: left > right,
+        "gte": lambda left, right: left >= right,
+        "eq": lambda left, right: left == right,
+        "ne": lambda left, right: left != right,
+    }
+    for rule in rules.get("compare", []):
+        left_field, right_field = rule["left"], rule["right"]
+        if left_field not in input_data or right_field not in input_data:
+            raise InputContractError(
+                f"Input compare rule cannot run because '{left_field}' or '{right_field}' is missing"
+            )
+        try:
+            matched = comparison_ops[rule["operator"]](
+                input_data[left_field], input_data[right_field]
+            )
+        except (TypeError, KeyError) as exc:
+            raise InputContractError(
+                f"Input compare rule could not compare '{left_field}' and '{right_field}'"
+            ) from exc
+        if not matched:
+            raise InputContractError(
+                f"Input compare rule failed: '{left_field}' {rule['operator']} '{right_field}'"
+            )
+
+    for rule_name in ("required_if", "forbidden_if"):
+        for rule in rules.get(rule_name, []):
+            target = rule["field"]
+            condition_field = rule["when_field"]
+            if condition_field not in input_data:
+                raise InputContractError(
+                    f"Input {rule_name} rule cannot run because '{condition_field}' is missing"
+                )
+            condition_matches = input_data[condition_field] == rule["equals"]
+            value_present = (
+                target in input_data
+                and input_data[target] is not None
+                and input_data[target] != ""
+            )
+            if rule_name == "required_if" and condition_matches and not value_present:
+                raise InputContractError(
+                    f"Input required_if rule failed: '{target}' is required when '{condition_field}' matches its configured value"
+                )
+            if rule_name == "forbidden_if" and condition_matches and value_present:
+                raise InputContractError(
+                    f"Input forbidden_if rule failed: '{target}' must be absent when '{condition_field}' matches its configured value"
+                )
 
 
 # ── Prompt Construction ───────────────────────────────────────────────────────
