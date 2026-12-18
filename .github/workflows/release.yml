@@ -13,6 +13,12 @@ on:
       - "test.py"
       - "README.md"
       - "examples/**"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Existing release tag to build and publish (for example v0.2.1)"
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -20,7 +26,7 @@ permissions:
 
 jobs:
   build-core:
-    if: startsWith(github.ref, 'refs/tags/')
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
     name: Build Core (${{ matrix.target }})
     strategy:
       fail-fast: false
@@ -35,15 +41,14 @@ jobs:
           - os: macos-15-intel
             target: x86_64-apple-darwin
             archive: tar.gz
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            archive: tar.gz
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             archive: zip
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           target: ${{ matrix.target }}
@@ -52,11 +57,13 @@ jobs:
           python-version: "3.12"
       - name: Verify tag and source versions
         shell: bash
+        env:
+          PLUMBER_RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
         run: |
           python - <<'PY'
           import os, re, tomllib
           from pathlib import Path
-          tag = os.environ["GITHUB_REF_NAME"]
+          tag = os.environ.get("PLUMBER_RELEASE_TAG", os.environ["GITHUB_REF_NAME"])
           expected = tag.removeprefix("v")
           pyproject = tomllib.loads(Path("pyproject.toml").read_text())
           cargo = tomllib.loads(Path("plumber-rust/Cargo.toml").read_text())
@@ -94,7 +101,7 @@ jobs:
           if-no-files-found: error
 
   publish-release:
-    if: startsWith(github.ref, 'refs/tags/')
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
     name: Publish GitHub release and Python package
     needs: build-core
     runs-on: ubuntu-latest
@@ -103,6 +110,8 @@ jobs:
       url: https://pypi.org/project/vaiibu-plumber/
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref }}
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -135,7 +144,7 @@ jobs:
       - name: Publish GitHub release assets
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.ref_name }}
+          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: release-assets/*
