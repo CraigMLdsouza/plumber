@@ -538,3 +538,55 @@ def test_starter_contract_template_can_be_copied_and_linted(tmp_path, monkeypatc
     assert prepared["order_id"] == "AB-123456"
     assert prepared["status"] == "fulfilled"
     assert prepared["quantity"] == 3
+
+
+
+def test_health_claim_contract_handles_raw_na_sentinel_and_reason_enum():
+    validator = ContractValidator("health_insurance_claims.v1")
+    base = {}
+    schema = validator.contract["input"]["schema"]
+    for field, spec in schema.items():
+        field_type = spec.get("type", "string") if isinstance(spec, dict) else spec
+        if field_type == "enum":
+            base[field] = spec["values"][0]
+        elif field_type == "boolean":
+            base[field] = "false"
+        elif field_type == "integer":
+            base[field] = str(max(1, int(spec.get("minimum", 0))))
+        elif field_type == "float":
+            base[field] = str(max(1.0, float(spec.get("minimum", 0))))
+        elif field_type == "string" and not spec.get("optional", False):
+            base[field] = "sample"
+
+    base.update({
+        "sum_insured_inr": "200.00",
+        "claim_amount_inr": "100",
+        "standard_rate_inr": "100",
+        "settled_amount_inr": "50",
+        "settlement_ratio_pct": "50.00",
+        "claim_coverage_ratio": "50.00",
+        "standard_rate_deviation_pct": "0.00",
+        "claim_status": "Approved",
+        "claim_settlement_type": "Partial",
+        "rejection_reason": "N/A",
+    })
+    prepared, handling = validator.validate(base)
+    assert "rejection_reason" not in prepared
+    assert "rejection_reason" in handling["missing_fields"]
+
+    rejected = dict(base)
+    rejected["claim_status"] = "Rejected"
+    rejected["claim_settlement_type"] = "Rejected"
+    rejected["rejection_reason"] = "Fraud_Detected"
+    prepared_rejected, _ = validator.validate(rejected)
+    assert prepared_rejected["rejection_reason"] == "Fraud_Detected"
+
+    missing_reason = dict(rejected)
+    missing_reason["rejection_reason"] = "N/A"
+    with pytest.raises(InputContractError, match="required_if"):
+        validator.validate(missing_reason)
+
+    invalid_reason = dict(rejected)
+    invalid_reason["rejection_reason"] = "Unlisted_Reason"
+    with pytest.raises(InputContractError, match="declared enum"):
+        validator.validate(invalid_reason)
