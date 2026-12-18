@@ -7,8 +7,8 @@
 {{- if and .Values.tenantIdentityRequired (not .Values.sharedStateRequired) }}
 {{- fail "sharedStateRequired must be true when tenantIdentityRequired is true" }}
 {{- end }}
-{{- if and .Values.tenantIdentityRequired (not .Values.secrets.tenantHmacSecret.name) }}
-{{- fail "secrets.tenantHmacSecret.name is required when tenantIdentityRequired is true" }}
+{{- if and .Values.tenantIdentityRequired (not .Values.config.tenantIdentityPublicKey) }}
+{{- fail "config.tenantIdentityPublicKey is required when tenantIdentityRequired is true" }}
 {{- end }}
 apiVersion: apps/v1
 kind: Deployment
@@ -62,6 +62,12 @@ spec:
               value: production
             - name: PLUMBER_SHARED_STATE_REQUIRED
               value: "{{ .Values.sharedStateRequired }}"
+            - name: PLUMBER_TENANT_IDENTITY_REQUIRED
+              value: "{{ .Values.tenantIdentityRequired }}"
+            - name: PLUMBER_TENANT_IDENTITY_MAX_SKEW_SECONDS
+              value: "{{ .Values.config.tenantIdentityMaxSkewSeconds }}"
+            - name: PLUMBER_TENANT_IDENTITY_PUBLIC_KEY
+              value: {{ .Values.config.tenantIdentityPublicKey | quote }}
             - name: PLUMBER_REQUIRE_SIGNED_POLICIES
               value: "{{ .Values.config.requireSignedPolicies }}"
             - name: PLUMBER_CLOUD_POLICY_PUBLIC_KEY

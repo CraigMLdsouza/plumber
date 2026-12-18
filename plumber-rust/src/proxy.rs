@@ -172,7 +172,7 @@ pub async fn handle_proxy(State(state): State<Arc<AppState>>, req: Request) -> R
     let path = uri.path().to_string();
     let headers = req.headers().clone();
     let tenant = if state.cfg.tenant_identity_required {
-        let secret = state.cfg.tenant_hmac_secret.as_deref().unwrap_or_default();
+        let secret = state.cfg.tenant_identity_public_key.as_deref().unwrap_or_default();
         match tenant_identity::authenticate(
             &headers,
             secret,

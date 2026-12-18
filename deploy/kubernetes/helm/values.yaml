@@ -26,6 +26,7 @@ config:
   cloudUrl: ""
   cloudPollSeconds: 15
   tenantIdentityMaxSkewSeconds: 60
+  tenantIdentityPublicKey: ""
   requireSignedPolicies: false
   cloudPolicyPublicKey: ""
   hitlTtlSeconds: 300
@@ -41,9 +42,6 @@ secrets:
   redisUrlSecret:
     name: ""
     key: url
-  tenantHmacSecret:
-    name: ""
-    key: secret
 
 persistence:
   enabled: true

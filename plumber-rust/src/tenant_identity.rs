@@ -1,9 +1,9 @@
 //! Signed tenant identity for trusted multi-tenant ingress.
 //!
-//! The ingress signs a short-lived tenant assertion. Core verifies HMAC-SHA256
-//! and reserves the nonce in shared state before using the tenant for policy
-//! enforcement. Caller-supplied X-Tenant-ID and query parameters are ignored
-//! when this mode is enabled.
+//! The ingress signs a short-lived tenant assertion with Ed25519. Core stores
+//! only the pinned public key; the private signing key remains at the trusted
+//! ingress. Core verifies the signature and reserves the nonce in shared state
+//! before using the tenant for policy enforcement.
 
 use crate::state::StateStore;
 use axum::http::HeaderMap;
@@ -57,7 +57,7 @@ fn header<'a>(headers: &'a HeaderMap, name: &str) -> Result<&'a str, TenantIdent
 
 pub async fn authenticate(
     headers: &HeaderMap,
-    secret: &str,
+    pinned_public_key_hex: &str,
     max_skew_seconds: u64,
     store: &StateStore,
 ) -> Result<String, TenantIdentityError> {
@@ -78,15 +78,20 @@ pub async fn authenticate(
         return Err(TenantIdentityError::Unauthorized);
     }
 
+    let public_key = hex::decode(pinned_public_key_hex)
+        .map_err(|_| TenantIdentityError::Unauthorized)?;
+    if public_key.len() != 32 {
+        return Err(TenantIdentityError::Unauthorized);
+    }
     let signature = hex::decode(signature_hex)
         .map_err(|_| TenantIdentityError::Unauthorized)?;
-    if signature.len() != 32 {
+    if signature.len() != 64 {
         return Err(TenantIdentityError::Unauthorized);
     }
 
-    let key = ring::hmac::Key::new(&ring::hmac::HMAC_SHA256, secret.as_bytes());
     let message = canonical_message(tenant, timestamp, nonce);
-    ring::hmac::verify(&key, &message, &signature)
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, public_key)
+        .verify(&message, &signature)
         .map_err(|_| TenantIdentityError::Unauthorized)?;
 
     // A token can be accepted from (issued_at - skew) through
@@ -103,12 +108,15 @@ pub async fn authenticate(
 mod tests {
     use super::*;
     use axum::http::HeaderValue;
-    use ring::hmac::Key;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
     use std::time::Duration;
 
-    fn signed_headers(secret: &str, tenant: &str, timestamp: i64, nonce: &str) -> HeaderMap {
-        let key = Key::new(&ring::hmac::HMAC_SHA256, secret.as_bytes());
-        let signature = ring::hmac::sign(&key, &canonical_message(tenant, timestamp, nonce));
+    fn key_pair(seed: u8) -> Ed25519KeyPair {
+        Ed25519KeyPair::from_seed_unchecked(&[seed; 32]).unwrap()
+    }
+
+    fn signed_headers(pair: &Ed25519KeyPair, tenant: &str, timestamp: i64, nonce: &str) -> HeaderMap {
+        let signature = pair.sign(&canonical_message(tenant, timestamp, nonce));
         let mut headers = HeaderMap::new();
         headers.insert(TENANT_HEADER, HeaderValue::from_str(tenant).unwrap());
         headers.insert(TIMESTAMP_HEADER, HeaderValue::from_str(&timestamp.to_string()).unwrap());
@@ -117,91 +125,116 @@ mod tests {
         headers
     }
 
+    fn public_key(pair: &Ed25519KeyPair) -> String {
+        hex::encode(pair.public_key().as_ref())
+    }
+
     #[tokio::test]
     async fn accepts_valid_signed_identity_once() {
-        let secret = "correct horse battery staple tenant secret";
+        let pair = key_pair(7);
         let nonce = format!("nonce-{}", uuid::Uuid::new_v4());
-        let headers = signed_headers(secret, "tenant-acme", chrono::Utc::now().timestamp(), &nonce);
+        let headers = signed_headers(&pair, "tenant-acme", chrono::Utc::now().timestamp(), &nonce);
         let store = StateStore::new();
+        let public = public_key(&pair);
         assert_eq!(
-            authenticate(&headers, secret, 60, &store).await.unwrap(),
+            authenticate(&headers, &public, 60, &store).await.unwrap(),
             "tenant-acme"
         );
         assert_eq!(
-            authenticate(&headers, secret, 60, &store).await.unwrap_err(),
+            authenticate(&headers, &public, 60, &store).await.unwrap_err(),
             TenantIdentityError::Replay
         );
     }
 
     #[tokio::test]
-    async fn rejects_tampered_signature_and_wrong_secret() {
+    async fn rejects_tampered_signature_and_wrong_publisher_key() {
+        let pair = key_pair(7);
+        let wrong_pair = key_pair(8);
         let nonce = format!("nonce-{}", uuid::Uuid::new_v4());
         let mut headers = signed_headers(
-            "correct horse battery staple tenant secret",
+            &pair,
             "tenant-acme",
             chrono::Utc::now().timestamp(),
             &nonce,
         );
         headers.insert(SIGNATURE_HEADER, HeaderValue::from_static("00"));
         assert_eq!(
-            authenticate(&headers, "correct horse battery staple tenant secret", 60, &StateStore::new()).await.unwrap_err(),
+            authenticate(&headers, &public_key(&pair), 60, &StateStore::new()).await.unwrap_err(),
             TenantIdentityError::Unauthorized
         );
+
         let headers = signed_headers(
-            "correct horse battery staple tenant secret",
+            &pair,
             "tenant-acme",
             chrono::Utc::now().timestamp(),
-            &nonce,
+            &format!("nonce-{}", uuid::Uuid::new_v4()),
         );
         assert_eq!(
-            authenticate(&headers, "a different secret with sufficient length", 60, &StateStore::new()).await.unwrap_err(),
+            authenticate(&headers, &public_key(&wrong_pair), 60, &StateStore::new()).await.unwrap_err(),
             TenantIdentityError::Unauthorized
         );
     }
 
     #[tokio::test]
     async fn rejects_expired_and_malformed_assertions() {
-        let secret = "correct horse battery staple tenant secret";
+        let pair = key_pair(7);
+        let public = public_key(&pair);
         let nonce = format!("nonce-{}", uuid::Uuid::new_v4());
-        let stale = signed_headers(secret, "tenant-acme", chrono::Utc::now().timestamp() - 120, &nonce);
+        let stale = signed_headers(&pair, "tenant-acme", chrono::Utc::now().timestamp() - 120, &nonce);
         assert_eq!(
-            authenticate(&stale, secret, 60, &StateStore::new()).await.unwrap_err(),
+            authenticate(&stale, &public, 60, &StateStore::new()).await.unwrap_err(),
             TenantIdentityError::Unauthorized
         );
-        let invalid_tenant = signed_headers(secret, "tenant with spaces", chrono::Utc::now().timestamp(), &format!("nonce-{}", uuid::Uuid::new_v4()));
+        let invalid_tenant = signed_headers(
+            &pair,
+            "tenant with spaces",
+            chrono::Utc::now().timestamp(),
+            &format!("nonce-{}", uuid::Uuid::new_v4()),
+        );
         assert_eq!(
-            authenticate(&invalid_tenant, secret, 60, &StateStore::new()).await.unwrap_err(),
+            authenticate(&invalid_tenant, &public, 60, &StateStore::new()).await.unwrap_err(),
             TenantIdentityError::Unauthorized
         );
     }
 
     #[tokio::test]
     async fn ignores_untrusted_legacy_tenant_header_when_signed_mode_is_used() {
-        let secret = "correct horse battery staple tenant secret";
+        let pair = key_pair(7);
         let nonce = format!("nonce-{}", uuid::Uuid::new_v4());
-        let mut headers = signed_headers(secret, "tenant-authenticated", chrono::Utc::now().timestamp(), &nonce);
+        let mut headers = signed_headers(
+            &pair,
+            "tenant-authenticated",
+            chrono::Utc::now().timestamp(),
+            &nonce,
+        );
         headers.insert("x-tenant-id", HeaderValue::from_static("tenant-spoofed"));
         assert_eq!(
-            authenticate(&headers, secret, 60, &StateStore::new()).await.unwrap(),
+            authenticate(&headers, &public_key(&pair), 60, &StateStore::new()).await.unwrap(),
             "tenant-authenticated"
         );
     }
 
     #[tokio::test]
     async fn nonce_expires_after_validity_window() {
-        let secret = "correct horse battery staple tenant secret";
+        let pair = key_pair(7);
         let nonce = format!("nonce-{}", uuid::Uuid::new_v4());
-        let headers = signed_headers(secret, "tenant-acme", chrono::Utc::now().timestamp(), &nonce);
+        let headers = signed_headers(
+            &pair,
+            "tenant-acme",
+            chrono::Utc::now().timestamp(),
+            &nonce,
+        );
+        let public = public_key(&pair);
         let store = StateStore::new();
-        assert!(authenticate(&headers, secret, 1, &store).await.is_ok());
+        assert!(authenticate(&headers, &public, 1, &store).await.is_ok());
         assert_eq!(
-            authenticate(&headers, secret, 1, &store).await.unwrap_err(),
+            authenticate(&headers, &public, 1, &store).await.unwrap_err(),
             TenantIdentityError::Replay
         );
         tokio::time::sleep(Duration::from_secs(8)).await;
         // The timestamp itself is stale now, so the same assertion remains rejected.
         assert_eq!(
-            authenticate(&headers, secret, 1, &store).await.unwrap_err(),
+            authenticate(&headers, &public, 1, &store).await.unwrap_err(),
             TenantIdentityError::Unauthorized
         );
     }
