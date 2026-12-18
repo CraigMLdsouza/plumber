@@ -18,6 +18,7 @@ def test_public_api_is_exported():
     assert callable(plumber.load_contract)
     assert callable(plumber.lint_contract)
     assert callable(plumber.validate_contract)
+    assert callable(plumber.ContractValidator)
     assert callable(plumber_api.run_behavior)
     assert callable(plumber.get_core_binary)
     assert callable(plumber.run_core)
