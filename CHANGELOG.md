@@ -15,6 +15,7 @@ All notable changes to Plumber are recorded here.
 
 ### Improved
 - Stream upstream HTTP response bodies incrementally so SSE and chunked model output reaches callers without waiting for the full response; apply the configured response-size ceiling while streaming.
+- Keep active-request and duration metrics alive through streamed response completion, and stop upstream reads when a downstream caller closes its response.
 - Added integration recipes for Python OpenAI/Anthropic SDKs, Node.js OpenAI, generic HTTP clients, internal APIs, and HTTP-based MCP endpoints.
 - Configured audit files must open successfully before Core accepts traffic; runtime audit serialization and write failures are logged.
 - Response forwarding preserves repeated headers such as `Set-Cookie` and filters hop-by-hop response headers named by `Connection`.
