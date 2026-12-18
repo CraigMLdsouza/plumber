@@ -1136,7 +1136,7 @@ def apply_validation_rules(data: dict, rules: dict, output_schema: dict) -> None
 VALID_TOP_LEVEL_KEYS = {
     "name", "model", "input", "output",
     "validation", "normalization", "missing", "defaults",
-    "guidance",
+    "guidance", "deterministic", "short_circuit",
 }
 VALID_SCHEMA_TYPES = {
     "string", "integer", "float", "boolean", "datetime", "enum", "array",
@@ -1159,6 +1159,7 @@ def lint_behavior(name: str) -> None:
     if unknown_keys:
         errors.append(f"Unknown top-level keys: {sorted(unknown_keys)}")
 
+    input_schema = behavior.get("input", {}).get("schema", {})
     output_schema = behavior.get("output", {}).get("schema", {})
     known_fields  = set(output_schema.keys())
 
@@ -1299,6 +1300,155 @@ def lint_behavior(name: str) -> None:
                         f"normalization.{rule} cannot target non-string field "
                         f"'{field}' (type={field_type})"
                     )
+
+    # ── Runtime-only execution feature validation ─────────────────────────────
+    def _lint_static_output(candidate: Any, context: str) -> None:
+        """Validate configured outputs used by deterministic execution paths."""
+        if not isinstance(candidate, dict):
+            errors.append(f"{context} must be a mapping/object")
+            return
+        try:
+            checked = normalize_before_validation(dict(candidate), output_schema)
+            validate_output(checked, output_schema)
+            checked = apply_missing_and_defaults(
+                checked, output_schema, missing_cfg, defaults,
+            )
+            checked = apply_normalization(checked, normalization, output_schema)
+            apply_validation_rules(checked, rules, output_schema)
+        except (
+            BehaviorDefinitionError,
+            OutputContractError,
+            ValidationRuleError,
+            TypeError,
+            ValueError,
+            AttributeError,
+        ) as exc:
+            errors.append(f"{context} does not satisfy the output contract: {exc}")
+
+    short_circuit_cfg = behavior.get("short_circuit")
+    if short_circuit_cfg is not None:
+        if not isinstance(short_circuit_cfg, dict):
+            errors.append("'short_circuit' must be a mapping")
+        else:
+            unknown = set(short_circuit_cfg) - {
+                "enabled", "min_input_length", "field", "output",
+            }
+            if unknown:
+                errors.append(f"short_circuit has unknown key(s): {sorted(unknown)}")
+            enabled = short_circuit_cfg.get("enabled", False)
+            if not isinstance(enabled, bool):
+                errors.append("short_circuit.enabled must be a boolean")
+            if enabled is True:
+                min_length = short_circuit_cfg.get("min_input_length", 10)
+                if (
+                    isinstance(min_length, bool)
+                    or not isinstance(min_length, int)
+                    or min_length < 0
+                ):
+                    errors.append("short_circuit.min_input_length must be a non-negative integer")
+                field = short_circuit_cfg.get("field")
+                if field is not None:
+                    if not isinstance(field, str) or not field:
+                        errors.append("short_circuit.field must be a non-empty input field name")
+                    elif field not in input_schema:
+                        errors.append(
+                            f"short_circuit.field '{field}' is not in the input schema"
+                        )
+                    elif _get_field_type(input_schema[field]) != "string":
+                        errors.append(
+                            f"short_circuit.field '{field}' must reference a string input field"
+                        )
+                _lint_static_output(
+                    short_circuit_cfg.get("output"),
+                    "short_circuit.output",
+                )
+
+    deterministic_cfg = behavior.get("deterministic")
+    if deterministic_cfg is not None:
+        if not isinstance(deterministic_cfg, dict):
+            errors.append("'deterministic' must be a mapping")
+        else:
+            unknown = set(deterministic_cfg) - {
+                "enabled", "input_field", "output_field",
+                "keyword_rules", "defaults",
+            }
+            if unknown:
+                errors.append(f"deterministic has unknown key(s): {sorted(unknown)}")
+            enabled = deterministic_cfg.get("enabled", False)
+            if not isinstance(enabled, bool):
+                errors.append("deterministic.enabled must be a boolean")
+            if enabled is True:
+                input_field = deterministic_cfg.get("input_field")
+                if input_field is not None:
+                    if not isinstance(input_field, str) or not input_field:
+                        errors.append("deterministic.input_field must be a non-empty input field name")
+                    elif input_field not in input_schema:
+                        errors.append(
+                            f"deterministic.input_field '{input_field}' is not in the input schema"
+                        )
+                    elif _get_field_type(input_schema[input_field]) != "string":
+                        errors.append(
+                            f"deterministic.input_field '{input_field}' must reference a string input field"
+                        )
+
+                output_field = deterministic_cfg.get("output_field")
+                if not isinstance(output_field, str) or not output_field:
+                    errors.append("deterministic.output_field must be a non-empty output field name")
+                    output_field = None
+                elif output_field not in output_schema:
+                    errors.append(
+                        f"deterministic.output_field '{output_field}' is not in the output schema"
+                    )
+                    output_field = None
+                elif _get_field_type(output_schema[output_field]) not in ("string", "enum"):
+                    errors.append(
+                        f"deterministic.output_field '{output_field}' must be a string or enum field"
+                    )
+                    output_field = None
+
+                keyword_rules = deterministic_cfg.get("keyword_rules")
+                if not isinstance(keyword_rules, dict) or not keyword_rules:
+                    errors.append("deterministic.keyword_rules must be a non-empty mapping")
+                    keyword_rules = {}
+
+                deterministic_defaults = deterministic_cfg.get("defaults", {})
+                if not isinstance(deterministic_defaults, dict):
+                    errors.append("deterministic.defaults must be a mapping")
+                    deterministic_defaults = {}
+                else:
+                    for field in deterministic_defaults:
+                        if field not in output_schema:
+                            errors.append(
+                                f"deterministic.defaults references unknown output field '{field}'"
+                            )
+                    if output_field and output_field in deterministic_defaults:
+                        errors.append(
+                            f"deterministic.defaults must not override output_field '{output_field}'"
+                        )
+
+                labels_valid = True
+                for label, keywords in keyword_rules.items():
+                    if not isinstance(label, str) or not label:
+                        errors.append("deterministic.keyword_rules labels must be non-empty strings")
+                        labels_valid = False
+                    if (
+                        not isinstance(keywords, list)
+                        or not keywords
+                        or any(not isinstance(keyword, str) or not keyword.strip() for keyword in keywords)
+                    ):
+                        errors.append(
+                            f"deterministic.keyword_rules[{label!r}] must be a non-empty list of non-empty strings"
+                        )
+                        labels_valid = False
+
+                if output_field and labels_valid and keyword_rules:
+                    for label in keyword_rules:
+                        candidate = dict(deterministic_defaults)
+                        candidate[output_field] = label
+                        _lint_static_output(
+                            candidate,
+                            f"deterministic output for label '{label}'",
+                        )
 
     if errors:
         formatted = "\n".join(f"  [{i+1}] {e}" for i, e in enumerate(errors))
@@ -1552,6 +1702,7 @@ def run_behavior(name: str, input_data: dict) -> tuple[dict, dict]:
         )
         repaired = normalize_before_validation(repaired, output_schema)
         validate_output(repaired, output_schema)
+        repaired = apply_normalization(repaired, normalization, output_schema)
         apply_validation_rules(repaired, rules, output_schema)
 
         total_ms = int((time.time() - wall_start) * 1000)
