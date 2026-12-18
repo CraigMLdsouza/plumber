@@ -1228,17 +1228,35 @@ def _validate_input_constraints(input_data: dict, input_config: dict) -> None:
 
 
 
-def validate_contract(name: str, input_data: dict) -> tuple[dict, dict]:
-    """Validate one record against a reusable contract, without calling a model.
+class ContractValidator:
+    """Preloaded reusable contract for high-volume record validation.
 
-    Returns (prepared_record, handling_metadata). The record is copied before
-    applying aliases, missing-value policies, coercion, and normalization.
+    Construct once per batch or service instance. The validated contract
+    definition and its fingerprint are reused for every record; only record
+    preparation and validation run per call.
     """
-    contract = load_contract(name)
-    input_config = contract["input"]
-    prepared, handling = prepare_input(input_data, input_config)
-    validate_input(prepared, input_config["schema"], input_config)
-    return prepared, handling
+
+    def __init__(self, name: str):
+        self.contract = load_contract(name)
+        self.name = self.contract["name"]
+        self.version = self.contract["version"]
+        self.contract_hash = self.contract["__hash__"]
+
+    def validate(self, input_data: dict) -> tuple[dict, dict]:
+        """Validate one record and return (prepared_record, handling_metadata)."""
+        input_config = self.contract["input"]
+        prepared, handling = prepare_input(input_data, input_config)
+        validate_input(prepared, input_config["schema"], input_config)
+        return prepared, handling
+
+
+def validate_contract(name: str, input_data: dict) -> tuple[dict, dict]:
+    """Validate one record by contract name, without calling a model.
+
+    For batch jobs or long-running services, instantiate ContractValidator
+    once and call its validate() method for each record to avoid reloading YAML.
+    """
+    return ContractValidator(name).validate(input_data)
 
 
 # ── Prompt Construction ───────────────────────────────────────────────────────
