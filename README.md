@@ -127,17 +127,18 @@ input:
   extra_fields: reject
   ignore_fields: [source_export_note]
   schema:
-    quantity: {type: integer, coerce: true, minimum: 1}
-    unit_price: {type: float, coerce: true, minimum: 0}
+    amount_a: {type: float, coerce: true, minimum: 0}
+    amount_b: {type: float, coerce: true, minimum: 0}
+    shipping: {type: float, coerce: true, minimum: 0}
     optional_reference:
       type: string
       optional: true
       missing_values: ["", "N/A"]
-    subtotal: {type: float, coerce: true, minimum: 0}
+    total: {type: float, coerce: true, minimum: 0}
   validation:
     sum_equals:
-      - total: subtotal
-        components: [line_total]
+      - total: total
+        components: [amount_a, amount_b, shipping]
         tolerance: 0.01
 ```
 
