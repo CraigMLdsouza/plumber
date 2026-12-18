@@ -2,7 +2,7 @@ import csv
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from vaiibu.runtime import run_behavior, OutputContractError, ValidationRuleError, ModelExecutionError
+from vaiibu.plumber.runtime import run_behavior, OutputContractError, ValidationRuleError, ModelExecutionError
 
 INPUT_FILE   = "leads.csv"
 OUTPUT_FILE  = "leads_scored.csv"

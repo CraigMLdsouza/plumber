@@ -4,7 +4,7 @@ The supported runtime lives in the installable vaiibu package. This module
 keeps the historical app import path available while delegating all behavior
 to the maintained package implementation.
 """
-from vaiibu import (
+from vaiibu.plumber import (
     run_behavior,
     lint_behavior,
     BehaviorDefinitionError,
@@ -13,7 +13,7 @@ from vaiibu import (
     ValidationRuleError,
     ModelExecutionError,
 )
-from vaiibu.cli import main
+from vaiibu.plumber.cli import main
 
 __all__ = [
     "run_behavior",

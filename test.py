@@ -25,7 +25,7 @@ from unittest.mock import patch
 # ── Make sure app.py is importable from the same directory ───────────────────
 sys.path.insert(0, str(Path(__file__).parent))
 
-from vaiibu.runtime import (
+from vaiibu.plumber.runtime import (
     # helpers
     _get_field_type,
     _is_optional,
@@ -81,7 +81,7 @@ class PlumberTestCase(unittest.TestCase):
         self._behaviors_path.mkdir()
         # Patch Path("behaviors") to point to our temp dir inside load_behavior
         self._patcher = patch(
-            "vaiibu.runtime.Path",
+            "vaiibu.plumber.runtime.Path",
             side_effect=lambda *args: (
                 self._behaviors_path if args == ("behaviors",)
                 else Path(*args)
