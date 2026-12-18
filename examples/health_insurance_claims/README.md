@@ -16,9 +16,10 @@ python examples/health_insurance_claims/validate_dataset.py ./dataset.csv
 
 Use `--fail-on-reject` in CI to fail if any record violates the contract.
 
-The runner uses Plumber's public `validate_contract` API on each CSV row. It
-prints aggregate counts and row numbers with field-level failure reasons, not
-claim payload values.
+The runner constructs Plumber's public `ContractValidator` once, then reuses
+it for every CSV row. This avoids reloading and re-linting the YAML for each
+record. It prints aggregate counts and row numbers with field-level failure
+reasons, not claim payload values.
 
 ## What the contract validates
 
