@@ -118,6 +118,7 @@ Input schemas support:
 - `optional: true` with a field-specific `missing_values: ["?", "", "N/A"]` list. Only those exact markers are omitted; other values still undergo strict type and enum validation.
 - `minimum` and `maximum` for numeric input fields.
 - `input.ignore_fields` for named source columns that must be dropped, or `input.extra_fields: ignore` to drop all undeclared columns. The default is `reject`.
+- `input.prompt_fields` as an allow-list for what reaches a model prompt. All fields are still validated and remain available to deterministic rules; only the selected fields are sent to the model. When omitted, legacy behavior sends the full validated input.
 - `input.validation.sum_equals` and `input.validation.date_order` for cross-field checks.
 
 For example:
