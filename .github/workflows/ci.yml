@@ -195,6 +195,7 @@ jobs:
           from threading import Thread
           import time
           class Handler(BaseHTTPRequestHandler):
+              protocol_version = "HTTP/1.1"
               def do_POST(self):
                   length = int(self.headers.get("content-length", "0"))
                   body = self.rfile.read(length).decode("utf-8")
@@ -205,6 +206,25 @@ jobs:
                   self.send_header("content-length", str(len(payload)))
                   self.end_headers()
                   self.wfile.write(payload)
+              def do_GET(self):
+                  if self.path != "/stream":
+                      self.send_error(404)
+                      return
+                  self.send_response(200)
+                  self.send_header("content-type", "text/event-stream")
+                  self.send_header("cache-control", "no-cache")
+                  self.send_header("transfer-encoding", "chunked")
+                  self.end_headers()
+                  first = b"data: first\\n\\n"
+                  self.wfile.write(f"{len(first):X}\\r\\n".encode() + first + b"\\r\\n")
+                  self.wfile.flush()
+                  time.sleep(3)
+                  second = b"data: second\\n\\n"
+                  try:
+                      self.wfile.write(f"{len(second):X}\\r\\n".encode() + second + b"\\r\\n0\\r\\n\\r\\n")
+                      self.wfile.flush()
+                  except OSError:
+                      pass
               def log_message(self, *_args):
                   pass
           for port in (19001, 19002):
@@ -244,8 +264,25 @@ jobs:
             -H 'content-type: application/json' -d '{"route":"alternate"}')
           echo "$routed" | grep -q '"upstream": "alt"'
           echo "$routed" | grep -q '"/route?keep=1"'
+          python - <<'PY'
+          from http.client import HTTPConnection
+          import time
+          connection = HTTPConnection("127.0.0.1", 18080, timeout=2)
+          started = time.monotonic()
+          connection.request("GET", "/alt/stream")
+          response = connection.getresponse()
+          first_line = response.readline()
+          first_chunk_seconds = time.monotonic() - started
+          assert response.status == 200, response.status
+          assert first_line.startswith(b"data: first"), first_line
+          assert first_chunk_seconds < 1.5, first_chunk_seconds
+          remainder = response.read()
+          assert b"data: second" in remainder, remainder
+          connection.close()
+          print(f"Streaming first event delivered in {first_chunk_seconds:.3f}s")
+          PY
           metrics=$(curl --fail --silent http://127.0.0.1:18080/metrics)
-          echo "$metrics" | grep -q 'plumber_http_requests_total 2'
+          echo "$metrics" | grep -q 'plumber_http_requests_total 3'
           echo "$metrics" | grep -q 'plumber_http_active_requests 0'
       - name: Container logs on failure
         if: failure()
