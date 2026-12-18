@@ -52,6 +52,12 @@ pub struct Config {
     /// Plumber Cloud base URL. None = fully local/community mode.
     #[serde(default)]
     pub cloud_url: Option<String>,
+    /// Pinned Ed25519 public key (32-byte hex) used to authenticate policy bundles.
+    #[serde(default)]
+    pub cloud_policy_public_key: Option<String>,
+    /// Reject unsigned or non-Ed25519 policy bundles from Plumber Cloud.
+    #[serde(default)]
+    pub require_signed_policies: bool,
     /// Redis/Valkey URL for shared rate-limit and stateful-rule coordination.
     /// Use rediss:// in production so credentials and counters are encrypted in transit.
     #[serde(default)]
@@ -108,6 +114,8 @@ impl Default for Config {
             node_id: String::new(),
             audit_path: None,
             cloud_url: None,
+            cloud_policy_public_key: None,
+            require_signed_policies: false,
             redis_url: None,
             shared_state_required: false,
             cloud_poll_seconds: default_poll(),
@@ -310,6 +318,12 @@ impl Config {
         if let Some(value) = vars.get("PLUMBER_CLOUD_URL") {
             self.cloud_url = non_empty_environment_value(value);
         }
+        if let Some(value) = vars.get("PLUMBER_CLOUD_POLICY_PUBLIC_KEY") {
+            self.cloud_policy_public_key = non_empty_environment_value(value);
+        }
+        if let Some(value) = parse_environment_value::<bool>(vars, "PLUMBER_REQUIRE_SIGNED_POLICIES")? {
+            self.require_signed_policies = value;
+        }
         if let Some(value) = vars.get("PLUMBER_REDIS_URL") {
             self.redis_url = non_empty_environment_value(value);
         }
@@ -360,6 +374,9 @@ impl Config {
                 return Err("PLUMBER_UPSTREAM_URL is required in production".into());
             }
             if let Some(url) = &self.cloud_url {
+                if self.require_signed_policies && self.cloud_policy_public_key.is_none() {
+                    return Err("PLUMBER_CLOUD_POLICY_PUBLIC_KEY is required when PLUMBER_REQUIRE_SIGNED_POLICIES=true".into());
+                }
                 if !url.to_ascii_lowercase().starts_with("https://") {
                     return Err("PLUMBER_CLOUD_URL must use HTTPS in production".into());
                 }
@@ -385,6 +402,16 @@ impl Config {
         }
         if self.max_body_bytes == 0 {
             return Err("max_body_bytes must be > 0".into());
+        }
+        if let Some(public_key) = &self.cloud_policy_public_key {
+            let bytes = hex::decode(public_key)
+                .map_err(|_| "PLUMBER_CLOUD_POLICY_PUBLIC_KEY must be a 32-byte hex Ed25519 public key")?;
+            if bytes.len() != 32 {
+                return Err("PLUMBER_CLOUD_POLICY_PUBLIC_KEY must be a 32-byte hex Ed25519 public key".into());
+            }
+        }
+        if self.require_signed_policies && self.cloud_policy_public_key.is_none() {
+            return Err("PLUMBER_CLOUD_POLICY_PUBLIC_KEY is required when signed policies are required".into());
         }
         if let Some(redis_url) = &self.redis_url {
             let parsed = url::Url::parse(redis_url)
@@ -578,6 +605,33 @@ mod tests {
             ..Config::default()
         };
         assert!(cfg.validate().is_err());
+    }
+
+
+    #[test]
+    fn signed_policy_config_requires_a_valid_pinned_public_key() {
+        let mut cfg = Config::default();
+        cfg.require_signed_policies = true;
+        assert!(cfg.validate().unwrap_err().to_string().contains("PLUMBER_CLOUD_POLICY_PUBLIC_KEY"));
+
+        cfg.cloud_policy_public_key = Some("abcd".into());
+        assert!(cfg.validate().is_err());
+
+        cfg.cloud_policy_public_key = Some("11".repeat(32));
+        assert!(cfg.validate().is_ok());
+    }
+
+    #[test]
+    fn signed_policy_environment_overrides_are_typed() {
+        let mut cfg = Config::default();
+        let vars = HashMap::from([
+            ("PLUMBER_CLOUD_POLICY_PUBLIC_KEY".to_string(), "22".repeat(32)),
+            ("PLUMBER_REQUIRE_SIGNED_POLICIES".to_string(), "true".to_string()),
+        ]);
+        cfg.apply_environment_map(&vars).unwrap();
+        cfg.validate().unwrap();
+        assert!(cfg.require_signed_policies);
+        assert_eq!(cfg.cloud_policy_public_key.as_deref(), Some("2222222222222222222222222222222222222222222222222222222222222222"));
     }
 
     #[test]

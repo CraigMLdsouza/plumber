@@ -11,10 +11,10 @@
 //! outbound-only — Plumber Cloud never dials into a customer VPC, and
 //! payloads never leave the node.
 //!
-//! Bundle signatures: if a bundle carries `signature`, it must be the hex
-//! SHA-256 of its canonical policy JSON (integrity check). Full Cosign/
-//! Sigstore verification of policy bundles is a follow-up; binary provenance
-//! is handled by the release pipeline (`.github/workflows/release.yml`).
+//! Bundle authentication: opt-in Ed25519 verification against a pinned,
+//! 32-byte public key. Legacy SHA-256 digests remain available only as a
+//! compatibility/integrity check when strict signature enforcement is off;
+//! they are not considered proof of publisher identity.
 
 use crate::audit::{AuditEvent, AuditLog};
 use crate::config::{validate_rules, Config, Rule};
@@ -62,16 +62,71 @@ struct RemoteDecision {
     decision: String, // "approved" | "denied"
 }
 
-pub fn verify_bundle(bundle: &PolicyBundle) -> Result<(), String> {
+/// Create the exact byte sequence signed by the policy publisher. JSON is
+/// first converted to serde_json::Value, whose object keys are ordered
+/// lexicographically by serde_json's default Map implementation.
+fn signing_payload(bundle: &PolicyBundle) -> Result<Vec<u8>, String> {
+    let canonical_rules = serde_json::to_vec(
+        &serde_json::to_value(&bundle.rules).map_err(|e| e.to_string())?
+    ).map_err(|e| e.to_string())?;
+    let version = bundle.version.as_bytes();
+    let mut payload = b"plumber-policy-bundle:v1\0".to_vec();
+    payload.extend_from_slice(&(version.len() as u64).to_be_bytes());
+    payload.extend_from_slice(version);
+    payload.extend_from_slice(&(canonical_rules.len() as u64).to_be_bytes());
+    payload.extend_from_slice(&canonical_rules);
+    Ok(payload)
+}
+
+/// Validate the rule document and authenticate it when strict mode is enabled
+/// or a pinned publisher key is configured. The signature format is
+/// `ed25519:<128 lowercase/uppercase hex characters>`.
+pub fn verify_bundle(
+    bundle: &PolicyBundle,
+    pinned_public_key_hex: Option<&str>,
+    require_signed: bool,
+) -> Result<(), String> {
     validate_rules(&bundle.rules)?;
-    if let Some(sig) = &bundle.signature {
+
+    if let Some(public_key_hex) = pinned_public_key_hex {
+        let public_key = hex::decode(public_key_hex)
+            .map_err(|_| "pinned Ed25519 public key is not valid hex".to_string())?;
+        if public_key.len() != 32 {
+            return Err("pinned Ed25519 public key must be exactly 32 bytes".into());
+        }
+        let signature = bundle.signature.as_deref()
+            .ok_or_else(|| "policy bundle has no Ed25519 signature".to_string())?;
+        let signature_hex = signature.strip_prefix("ed25519:")
+            .ok_or_else(|| "policy bundle signature must use the ed25519: prefix".to_string())?;
+        let signature_bytes = hex::decode(signature_hex)
+            .map_err(|_| "policy bundle Ed25519 signature is not valid hex".to_string())?;
+        if signature_bytes.len() != 64 {
+            return Err("policy bundle Ed25519 signature must be exactly 64 bytes".into());
+        }
+        let payload = signing_payload(bundle)?;
+        ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, public_key)
+            .verify(&payload, &signature_bytes)
+            .map_err(|_| "policy bundle Ed25519 signature verification failed".to_string())?;
+        return Ok(());
+    }
+
+    if require_signed {
+        return Err("signed policy enforcement is enabled but no pinned public key is configured".into());
+    }
+
+    // Legacy compatibility mode: this digest detects accidental changes but
+    // is not an authenticity guarantee because it is not signed by a secret.
+    if let Some(signature) = &bundle.signature {
+        if signature.starts_with("ed25519:") {
+            return Err("an Ed25519 policy signature was supplied but no pinned public key is configured".into());
+        }
         let mut hasher = Sha256::new();
         hasher.update(bundle.version.as_bytes());
         let rules_json = serde_json::to_string(&bundle.rules).map_err(|e| e.to_string())?;
         hasher.update(rules_json.as_bytes());
         let expected = hex::encode(hasher.finalize());
-        if !sig.eq_ignore_ascii_case(&expected) {
-            return Err("policy bundle signature mismatch".into());
+        if !signature.eq_ignore_ascii_case(&expected) {
+            return Err("legacy policy bundle digest mismatch".into());
         }
     }
     Ok(())
@@ -94,6 +149,98 @@ fn build_client(cfg: &Config) -> Result<reqwest::Client, String> {
         builder = builder.add_root_certificate(cert);
     }
     builder.build().map_err(|e| format!("http client: {e}"))
+}
+
+
+#[cfg(test)]
+mod signature_tests {
+    use super::*;
+    use crate::config::{RuleAction, Rule};
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+
+    fn test_bundle() -> PolicyBundle {
+        PolicyBundle {
+            version: "policy-v7".into(),
+            rules: vec![Rule {
+                name: "block-admin".into(),
+                enabled: true,
+                action: RuleAction::Block,
+                fail_closed: None,
+                path_prefix: Some("/admin".into()),
+                tool: None,
+                schema: Some(serde_json::json!({
+                    "type": "object",
+                    "properties": {"role": {"type": "string"}}
+                })),
+                max_requests: None,
+                window_seconds: 60,
+            }],
+            signature: None,
+        }
+    }
+
+    fn sign(bundle: &mut PolicyBundle, key_pair: &Ed25519KeyPair) {
+        let payload = signing_payload(bundle).unwrap();
+        bundle.signature = Some(format!("ed25519:{}", hex::encode(key_pair.sign(&payload).as_ref())));
+    }
+
+    fn key_pair() -> Ed25519KeyPair {
+        Ed25519KeyPair::from_seed_unchecked(&[7u8; 32]).unwrap()
+    }
+
+    #[test]
+    fn ed25519_signed_bundle_is_accepted_with_pinned_key() {
+        let pair = key_pair();
+        let mut bundle = test_bundle();
+        sign(&mut bundle, &pair);
+        let public_key = hex::encode(pair.public_key().as_ref());
+        assert!(verify_bundle(&bundle, Some(&public_key), true).is_ok());
+    }
+
+    #[test]
+    fn tampered_policy_is_rejected_by_ed25519_verification() {
+        let pair = key_pair();
+        let mut bundle = test_bundle();
+        sign(&mut bundle, &pair);
+        bundle.rules[0].path_prefix = Some("/public".into());
+        let public_key = hex::encode(pair.public_key().as_ref());
+        assert!(verify_bundle(&bundle, Some(&public_key), true)
+            .unwrap_err().contains("verification failed"));
+    }
+
+    #[test]
+    fn wrong_publisher_key_is_rejected() {
+        let pair = key_pair();
+        let mut bundle = test_bundle();
+        sign(&mut bundle, &pair);
+        let wrong_pair = Ed25519KeyPair::from_seed_unchecked(&[8u8; 32]).unwrap();
+        let public_key = hex::encode(wrong_pair.public_key().as_ref());
+        assert!(verify_bundle(&bundle, Some(&public_key), true).is_err());
+    }
+
+    #[test]
+    fn required_signature_rejects_unsigned_bundle() {
+        let bundle = test_bundle();
+        let pair = key_pair();
+        let public_key = hex::encode(pair.public_key().as_ref());
+        assert!(verify_bundle(&bundle, Some(&public_key), true)
+            .unwrap_err().contains("no Ed25519 signature"));
+        assert!(verify_bundle(&bundle, None, true)
+            .unwrap_err().contains("no pinned public key"));
+    }
+
+    #[test]
+    fn legacy_digest_is_accepted_only_in_compatibility_mode() {
+        let mut bundle = test_bundle();
+        let mut hasher = Sha256::new();
+        hasher.update(bundle.version.as_bytes());
+        let rules_json = serde_json::to_string(&bundle.rules).unwrap();
+        hasher.update(rules_json.as_bytes());
+        bundle.signature = Some(hex::encode(hasher.finalize()));
+        assert!(verify_bundle(&bundle, None, false).is_ok());
+        assert!(verify_bundle(&bundle, None, true).is_err());
+        assert!(verify_bundle(&bundle, Some(&"11".repeat(32)), false).is_err());
+    }
 }
 
 /// Spawn the sync loop. Runs until the process exits; failures are logged
@@ -135,7 +282,11 @@ pub fn spawn_sync_agent(
                 Ok(resp) if resp.status().is_success() => {
                     if let Ok(bundle) = resp.json::<PolicyBundle>().await {
                         if bundle.version != applied_version {
-                            match verify_bundle(&bundle) {
+                            match verify_bundle(
+                                &bundle,
+                                cfg.cloud_policy_public_key.as_deref(),
+                                cfg.require_signed_policies,
+                            ) {
                                 Ok(()) => {
                                     let n = bundle.rules.len();
                                     *live_rules.write().await = bundle.rules;

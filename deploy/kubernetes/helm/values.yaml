@@ -24,6 +24,8 @@ config:
   maxBodyBytes: 1048576
   cloudUrl: ""
   cloudPollSeconds: 15
+  requireSignedPolicies: false
+  cloudPolicyPublicKey: ""
   hitlTtlSeconds: 300
   rules: []
 

@@ -132,6 +132,8 @@ jobs:
             --set config.upstreamUrl=https://generativelanguage.googleapis.com \
             --set config.cloudUrl=https://cloud.example.test \
             --set sharedStateRequired=true \
+            --set config.requireSignedPolicies=true \
+            --set config.cloudPolicyPublicKey=1111111111111111111111111111111111111111111111111111111111111111 \
             --set secrets.redisUrlSecret.name=plumber-redis-url \
             --set secrets.cloudNodeTokenSecret.name=plumber-cloud-token
       - name: Build production Core image

@@ -2,7 +2,7 @@
 
 This is the working delivery checklist for hardening Plumber Core and Plumber Cloud for real production teams. Keep this file current as milestones are completed. A checklist item is **Done** only when its acceptance test is implemented and passing; manifest examples alone do not count as a provider deployment.
 
-Last updated: 2026-12-19
+Last updated: 2026-12-19 (Core-side Ed25519 verification added)
 
 ## Architecture direction
 
@@ -36,7 +36,8 @@ Current boundary: rate limits and stateful rule counters are shared only when Re
 
 Goal: ensure nodes enforce only authenticated, current, customer-authorized policy.
 
-- [ ] Sign policy bundles with Ed25519 and verify signatures against a pinned public key; do not treat an unsigned SHA-256 digest as an authenticity guarantee.
+- [x] Implement Core-side Ed25519 verification against a pinned 32-byte public key, strict rejection mode and tamper/wrong-key tests.
+- [ ] Integrate the Cloud publisher's Ed25519 signing workflow, protected private-key storage, key rotation and overlap/revocation procedure.
 - [ ] Add node registration and revocable per-node identity.
 - [ ] Add mTLS certificate rotation and documented overlap/expiry behavior.
 - [ ] Define the trusted tenant identity boundary; ingress must authenticate the caller, strip caller-provided tenant values and inject the verified tenant identity.
