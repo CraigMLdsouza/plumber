@@ -106,9 +106,16 @@ fn read_private_key(path: &Path) -> Result<Ed25519KeyPair, Box<dyn std::error::E
 
 fn read_bundle(path: &Path) -> Result<PolicyBundle, Box<dyn std::error::Error>> {
     let text = fs::read_to_string(path)?;
-    let parsed = serde_json::from_str::<PolicyBundle>(&text)
-        .or_else(|_| serde_yaml::from_str::<PolicyBundle>(&text))?;
-    Ok(parsed)
+    match serde_json::from_str::<PolicyBundle>(&text) {
+        Ok(bundle) => Ok(bundle),
+        Err(json_error) => serde_yaml::from_str::<PolicyBundle>(&text).map_err(|yaml_error| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("input is neither valid policy JSON ({json_error}) nor YAML ({yaml_error})"),
+            )
+            .into()
+        }),
+    }
 }
 
 fn read_keyring(path: &Path) -> Result<HashMap<String, String>, Box<dyn std::error::Error>> {
