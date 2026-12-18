@@ -1,0 +1,210 @@
+# Example contract for the supplied insurance-claims CSV.
+# This is an example behavior, not a universal insurance schema.
+#
+# The input boundary is intentionally explicit:
+# - numeric text from CSV is safely coerced only on fields marked coerce: true;
+# - "?" is treated as missing only on the three declared optional fields;
+# - fraud_reported is an evaluation target and is deliberately excluded from
+#   execution features; _c39 is a known empty export column;
+# - every other unexpected field is rejected;
+# - claim arithmetic and date ordering are validated before execution.
+
+name: insurance_claim_triage.v1
+
+model:
+  provider: ollama
+  name: phi3:mini
+  temperature: 0.0
+
+input:
+  extra_fields: reject
+  ignore_fields:
+    - fraud_reported
+    - _c39
+
+  schema:
+    months_as_customer: {type: integer, coerce: true, minimum: 0}
+    age: {type: integer, coerce: true, minimum: 18, maximum: 120}
+    policy_number: {type: string}
+    policy_bind_date: {type: datetime}
+    policy_state:
+      type: enum
+      values: [OH, IN, IL]
+    policy_csl:
+      type: enum
+      values: ["100/300", "250/500", "500/1000"]
+    policy_deductable: {type: integer, coerce: true, minimum: 0}
+    policy_annual_premium: {type: float, coerce: true, minimum: 0}
+    umbrella_limit: {type: integer, coerce: true}
+    insured_zip: {type: string}
+    insured_sex:
+      type: enum
+      values: [MALE, FEMALE]
+    insured_education_level:
+      type: enum
+      values: [Associate, College, "High School", JD, MD, Masters, PhD]
+    insured_occupation:
+      type: enum
+      values:
+        - adm-clerical
+        - armed-forces
+        - craft-repair
+        - exec-managerial
+        - farming-fishing
+        - handlers-cleaners
+        - machine-op-inspct
+        - other-service
+        - priv-house-serv
+        - prof-specialty
+        - protective-serv
+        - sales
+        - tech-support
+        - transport-moving
+    insured_hobbies:
+      type: enum
+      values:
+        - base-jumping
+        - basketball
+        - board-games
+        - bungie-jumping
+        - camping
+        - chess
+        - cross-fit
+        - dancing
+        - exercise
+        - golf
+        - hiking
+        - kayaking
+        - movies
+        - paintball
+        - polo
+        - reading
+        - skydiving
+        - sleeping
+        - video-games
+        - yachting
+    insured_relationship:
+      type: enum
+      values: [husband, not-in-family, other-relative, own-child, unmarried, wife]
+    capital-gains: {type: integer, coerce: true}
+    capital-loss: {type: integer, coerce: true}
+    incident_date: {type: datetime}
+    incident_type:
+      type: enum
+      values:
+        - "Multi-vehicle Collision"
+        - Parked Car
+        - "Single Vehicle Collision"
+        - Vehicle Theft
+    collision_type:
+      type: enum
+      optional: true
+      missing_values: ["?"]
+      values: [Front Collision, Rear Collision, Side Collision]
+    incident_severity:
+      type: enum
+      values: ["Major Damage", "Minor Damage", "Total Loss", "Trivial Damage"]
+    authorities_contacted:
+      type: enum
+      values: [Ambulance, Fire, "None", Other, Police]
+    incident_state:
+      type: enum
+      values: [NC, NY, OH, PA, SC, VA, WV]
+    incident_city:
+      type: enum
+      values: [Arlington, Columbus, Hillsdale, Northbend, Northbrook, Riverwood, Springfield]
+    incident_location: {type: string}
+    incident_hour_of_the_day: {type: integer, coerce: true, minimum: 0, maximum: 23}
+    number_of_vehicles_involved: {type: integer, coerce: true, minimum: 1}
+    property_damage:
+      type: enum
+      optional: true
+      missing_values: ["?"]
+      values: [NO, YES]
+    bodily_injuries: {type: integer, coerce: true, minimum: 0}
+    witnesses: {type: integer, coerce: true, minimum: 0}
+    police_report_available:
+      type: enum
+      optional: true
+      missing_values: ["?"]
+      values: [NO, YES]
+    total_claim_amount: {type: integer, coerce: true, minimum: 0}
+    injury_claim: {type: integer, coerce: true, minimum: 0}
+    property_claim: {type: integer, coerce: true, minimum: 0}
+    vehicle_claim: {type: integer, coerce: true, minimum: 0}
+    auto_make:
+      type: enum
+      values: [Accura, Audi, BMW, Chevrolet, Dodge, Ford, Honda, Jeep, Mercedes, Nissan, Saab, Suburu, Toyota, Volkswagen]
+    auto_model:
+      type: enum
+      values:
+        - "3 Series"
+        - 92x
+        - "93"
+        - "95"
+        - A3
+        - A5
+        - Accord
+        - C300
+        - CRV
+        - Camry
+        - Civic
+        - Corolla
+        - E400
+        - Escape
+        - F150
+        - Forrestor
+        - Fusion
+        - Grand Cherokee
+        - Highlander
+        - Impreza
+        - Jetta
+        - Legacy
+        - M5
+        - MDX
+        - ML350
+        - Malibu
+        - Maxima
+        - Neon
+        - Passat
+        - Pathfinder
+        - RAM
+        - RSX
+        - Silverado
+        - TL
+        - Tahoe
+        - Ultima
+        - Wrangler
+        - X5
+        - X6
+    auto_year: {type: integer, coerce: true, minimum: 1886, maximum: 2100}
+
+  validation:
+    sum_equals:
+      - total: total_claim_amount
+        components: [injury_claim, property_claim, vehicle_claim]
+    date_order:
+      - earlier: policy_bind_date
+        later: incident_date
+
+output:
+  schema:
+    severity_band:
+      type: enum
+      values: [major_damage, minor_damage, total_loss, trivial_damage]
+    scope_note: string
+
+# This deterministic behavior only mirrors the source severity category.
+# It is deliberately not a fraud score, coverage decision, or claim adjudication.
+# The historical fraud_reported target is ignored at the input boundary.
+deterministic:
+  enabled: true
+  input_field: incident_severity
+  output_field: severity_band
+  keyword_rules:
+    major_damage: ["Major Damage"]
+    minor_damage: ["Minor Damage"]
+    total_loss: ["Total Loss"]
+    trivial_damage: ["Trivial Damage"]
+  defaults:
+    scope_note: "Mirrors source-reported incident severity only; not a fraud finding or coverage decision."
