@@ -68,6 +68,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let yaml = serde_yaml::to_string(&serde_json::json!({
             "listen": cfg.listen,
             "upstream_url": cfg.upstream_url,
+            "upstream_routes": cfg.upstream_routes.iter().map(|route| serde_json::json!({
+                "name": route.name,
+                "path_prefix": route.path_prefix,
+                "strip_prefix": route.strip_prefix,
+            })).collect::<Vec<_>>(),
             "fail_closed": cfg.fail_closed,
             "shared_state_backend": if cfg.redis_url.is_some() { "redis" } else { "in-memory" },
             "shared_state_required": cfg.shared_state_required,
@@ -81,7 +86,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let node_id = cfg.resolved_node_id();
-    let audit = audit::AuditLog::new(node_id.clone(), cfg.audit_path.as_deref());
+    let audit = audit::AuditLog::new(node_id.clone(), cfg.audit_path.as_deref())?;
 
     if cfg.shared_state_required && cfg.redis_url.is_none() {
         return Err(std::io::Error::other(
