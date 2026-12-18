@@ -733,6 +733,39 @@ def _validate_input_config(input_cfg: dict, schema: dict | None = None) -> None:
                 )
 
 
+def load_contract(name: str) -> dict:
+    """Load and strictly validate a reusable contract without running a model."""
+    contract = load_contract_raw(name)
+    input_config = contract["input"]
+    _validate_schema_definition(input_config["schema"], "input")
+    _validate_input_config(input_config, input_config["schema"])
+    return contract
+
+
+def lint_contract(name: str) -> None:
+    """Validate a reusable contract definition without executing a behavior."""
+    contract = load_contract_raw(name)
+    errors = []
+    input_config = contract.get("input", {})
+    schema = input_config.get("schema", {}) if isinstance(input_config, dict) else {}
+
+    try:
+        _validate_schema_definition(schema, "input")
+    except BehaviorDefinitionError as exc:
+        errors.append(str(exc))
+    try:
+        _validate_input_config(input_config, schema)
+    except BehaviorDefinitionError as exc:
+        errors.append(str(exc))
+
+    if errors:
+        formatted = "\\n".join(f"  [{index + 1}] {error}" for index, error in enumerate(errors))
+        raise BehaviorDefinitionError(
+            f"Contract '{name}' failed lint with {len(errors)} error(s):\\n{formatted}"
+        )
+    log("Contract lint passed", f"'{name}' v{contract['version']} is valid", GREEN)
+
+
 def _validate_behavior_sections(behavior: dict) -> None:
     """Structural validation of every optional configuration section.
 
@@ -1192,6 +1225,20 @@ def _validate_input_constraints(input_data: dict, input_config: dict) -> None:
                 raise InputContractError(
                     f"Input forbidden_if rule failed: '{target}' must be absent when '{condition_field}' matches its configured value"
                 )
+
+
+
+def validate_contract(name: str, input_data: dict) -> tuple[dict, dict]:
+    """Validate one record against a reusable contract, without calling a model.
+
+    Returns (prepared_record, handling_metadata). The record is copied before
+    applying aliases, missing-value policies, coercion, and normalization.
+    """
+    contract = load_contract(name)
+    input_config = contract["input"]
+    prepared, handling = prepare_input(input_data, input_config)
+    validate_input(prepared, input_config["schema"], input_config)
+    return prepared, handling
 
 
 # ── Prompt Construction ───────────────────────────────────────────────────────
