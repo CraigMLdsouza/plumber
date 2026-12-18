@@ -35,14 +35,14 @@ fields and invalid types.
 
 ## Run against a CSV
 
-Until the next PyPI release includes these input-contract features, install the SDK from this updated repository checkout:
+The released `vaiibu-plumber==0.2.1` includes the reusable-contract syntax used by this example. Install the release and run it from the repository root:
 
 ```bash
-python -m pip install -e .
+python -m pip install "vaiibu-plumber==0.2.1"
 python examples/insurance_claims/validate_dataset.py ./insurance_claims.csv
 ```
 
-The published `vaiibu-plumber==0.2.0` predates this contract syntax and must not be used to run this example.
+The sample CSV is not included in the repository. Supply your own file with the expected source columns.
 
 The script constructs `ContractValidator("insurance_claims.v1")` once and
 validates each raw `csv.DictReader` row without invoking a model. The contract
