@@ -464,18 +464,35 @@ def _validate_schema_definition(schema: dict, label: str) -> None:
 
 
 
-VALID_INPUT_VALIDATION_RULES = {"sum_equals", "date_order"}
+VALID_INPUT_VALIDATION_RULES = {
+    "sum_equals",
+    "date_order",
+    "ratio_equals",
+    "compare",
+    "required_if",
+    "forbidden_if",
+}
+
+
+def _finite_number(value: Any) -> bool:
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(float(value))
+    )
 
 
 def _validate_input_config(input_cfg: dict, schema: dict | None = None) -> None:
-    """Validate opt-in input boundary policies before execution."""
+    """Validate opt-in boundary policies and reusable cross-field rules."""
     if not isinstance(input_cfg, dict):
         raise BehaviorDefinitionError("'input' must be a mapping")
     schema = schema if schema is not None else input_cfg.get("schema", {})
     if not isinstance(schema, dict):
         raise BehaviorDefinitionError("input.schema must be a mapping")
 
-    allowed = {"schema", "extra_fields", "ignore_fields", "prompt_fields", "validation"}
+    allowed = {
+        "schema", "extra_fields", "ignore_fields", "prompt_fields", "validation",
+    }
     unknown = set(input_cfg) - allowed
     if unknown:
         raise BehaviorDefinitionError(f"input has unknown key(s): {sorted(unknown)}")
@@ -489,6 +506,12 @@ def _validate_input_config(input_cfg: dict, schema: dict | None = None) -> None:
         raise BehaviorDefinitionError("input.ignore_fields must be a list of non-empty field names")
     if len(set(ignored)) != len(ignored):
         raise BehaviorDefinitionError("input.ignore_fields cannot contain duplicates")
+    overlap = sorted(set(ignored) & set(schema))
+    if overlap:
+        raise BehaviorDefinitionError(
+            f"input.ignore_fields cannot reference fields declared in input.schema: {overlap}"
+        )
+
     prompt_fields = input_cfg.get("prompt_fields")
     if prompt_fields is not None:
         if not isinstance(prompt_fields, list) or not all(
@@ -504,11 +527,33 @@ def _validate_input_config(input_cfg: dict, schema: dict | None = None) -> None:
             raise BehaviorDefinitionError(
                 f"input.prompt_fields references unknown schema field(s): {unknown_prompt_fields}"
             )
-    overlap = sorted(set(ignored) & set(schema))
-    if overlap:
-        raise BehaviorDefinitionError(
-            f"input.ignore_fields cannot reference fields declared in input.schema: {overlap}"
-        )
+
+    aliases_seen = {}
+    for field, spec in schema.items():
+        if not isinstance(spec, dict):
+            continue
+        aliases = spec.get("aliases", [])
+        if not isinstance(aliases, list) or not all(
+            isinstance(alias, str) and alias and alias != field for alias in aliases
+        ):
+            raise BehaviorDefinitionError(
+                f"Input field '{field}' aliases must be a list of distinct non-empty names"
+            )
+        if len(set(aliases)) != len(aliases):
+            raise BehaviorDefinitionError(
+                f"Input field '{field}' aliases cannot contain duplicates"
+            )
+        for alias in aliases:
+            if alias in schema or alias in ignored:
+                raise BehaviorDefinitionError(
+                    f"Input alias '{alias}' for field '{field}' conflicts with another schema or ignored field"
+                )
+            previous = aliases_seen.get(alias)
+            if previous:
+                raise BehaviorDefinitionError(
+                    f"Input alias '{alias}' is assigned to both '{previous}' and '{field}'"
+                )
+            aliases_seen[alias] = field
 
     rules = input_cfg.get("validation", {})
     if not isinstance(rules, dict):
@@ -522,13 +567,29 @@ def _validate_input_config(input_cfg: dict, schema: dict | None = None) -> None:
     for rule_name in VALID_INPUT_VALIDATION_RULES:
         if rule_name in rules and not isinstance(rules[rule_name], list):
             raise BehaviorDefinitionError(f"input.validation.{rule_name} must be a list")
+
+    def require_field(field: Any, rule_name: str, allowed_types: tuple[str, ...] | None = None) -> None:
+        if not isinstance(field, str) or not field:
+            raise BehaviorDefinitionError(f"input.validation.{rule_name} field names must be non-empty strings")
+        if field not in schema:
+            raise BehaviorDefinitionError(
+                f"input.validation.{rule_name} references unknown input field '{field}'"
+            )
+        if _is_optional(schema[field]):
+            raise BehaviorDefinitionError(
+                f"input.validation.{rule_name} field '{field}' must be required"
+            )
+        if allowed_types and _get_field_type(schema[field]) not in allowed_types:
+            raise BehaviorDefinitionError(
+                f"input.validation.{rule_name} field '{field}' must be one of types {allowed_types}"
+            )
+
     for item in rules.get("sum_equals", []):
         if not isinstance(item, dict) or set(item) - {"total", "components", "tolerance"}:
             raise BehaviorDefinitionError(
                 "input.validation.sum_equals entries must contain only total, components, and optional tolerance"
             )
-        if not isinstance(item.get("total"), str) or not item["total"]:
-            raise BehaviorDefinitionError("input.validation.sum_equals.total must be a field name")
+        total_field = item.get("total")
         components = item.get("components")
         if not isinstance(components, list) or not components or not all(
             isinstance(field, str) and field for field in components
@@ -536,27 +597,10 @@ def _validate_input_config(input_cfg: dict, schema: dict | None = None) -> None:
             raise BehaviorDefinitionError(
                 "input.validation.sum_equals.components must be a non-empty list of field names"
             )
-        referenced = [item["total"], *components]
-        for field in referenced:
-            if field not in schema:
-                raise BehaviorDefinitionError(
-                    f"input.validation.sum_equals references unknown input field '{field}'"
-                )
-            if _get_field_type(schema[field]) not in ("integer", "float"):
-                raise BehaviorDefinitionError(
-                    f"input.validation.sum_equals field '{field}' must be numeric"
-                )
-            if _is_optional(schema[field]):
-                raise BehaviorDefinitionError(
-                    f"input.validation.sum_equals field '{field}' must be required"
-                )
+        for field in [total_field, *components]:
+            require_field(field, "sum_equals", ("integer", "float"))
         tolerance = item.get("tolerance", 0)
-        if (
-            isinstance(tolerance, bool)
-            or not isinstance(tolerance, (int, float))
-            or not math.isfinite(float(tolerance))
-            or tolerance < 0
-        ):
+        if not _finite_number(tolerance) or tolerance < 0:
             raise BehaviorDefinitionError(
                 "input.validation.sum_equals.tolerance must be a finite non-negative number"
             )
@@ -566,23 +610,73 @@ def _validate_input_config(input_cfg: dict, schema: dict | None = None) -> None:
             raise BehaviorDefinitionError(
                 "input.validation.date_order entries must contain earlier and later field names"
             )
-        if not all(isinstance(item.get(key), str) and item[key] for key in ("earlier", "later")):
+        require_field(item.get("earlier"), "date_order", ("datetime",))
+        require_field(item.get("later"), "date_order", ("datetime",))
+
+    for item in rules.get("ratio_equals", []):
+        allowed_keys = {"field", "numerator", "denominator", "multiplier", "offset", "tolerance"}
+        if not isinstance(item, dict) or set(item) - allowed_keys:
             raise BehaviorDefinitionError(
-                "input.validation.date_order earlier and later must be field names"
+                "input.validation.ratio_equals entries must contain field, numerator, denominator, and optional multiplier, offset, tolerance"
             )
-        for key in ("earlier", "later"):
-            field = item[key]
-            if field not in schema:
+        for key in ("field", "numerator", "denominator"):
+            require_field(item.get(key), "ratio_equals", ("integer", "float"))
+        for key, default in (("multiplier", 100), ("offset", 0), ("tolerance", 0)):
+            value = item.get(key, default)
+            if not _finite_number(value):
                 raise BehaviorDefinitionError(
-                    f"input.validation.date_order references unknown input field '{field}'"
+                    f"input.validation.ratio_equals.{key} must be a finite number"
                 )
-            if _get_field_type(schema[field]) != "datetime":
+            if key == "tolerance" and value < 0:
                 raise BehaviorDefinitionError(
-                    f"input.validation.date_order field '{field}' must be datetime"
+                    "input.validation.ratio_equals.tolerance must be non-negative"
                 )
-            if _is_optional(schema[field]):
+
+    for item in rules.get("compare", []):
+        if not isinstance(item, dict) or set(item) != {"left", "operator", "right"}:
+            raise BehaviorDefinitionError(
+                "input.validation.compare entries must contain left, operator, and right field names"
+            )
+        left, right, operator = item.get("left"), item.get("right"), item.get("operator")
+        require_field(left, "compare")
+        require_field(right, "compare")
+        if operator not in ("lt", "lte", "gt", "gte", "eq", "ne"):
+            raise BehaviorDefinitionError(
+                "input.validation.compare.operator must be one of lt, lte, gt, gte, eq, ne"
+            )
+        left_type, right_type = _get_field_type(schema[left]), _get_field_type(schema[right])
+        numeric = {"integer", "float"}
+        compatible = (
+            left_type == right_type
+            or (left_type in numeric and right_type in numeric)
+        )
+        if not compatible:
+            raise BehaviorDefinitionError(
+                f"input.validation.compare fields '{left}' and '{right}' have incompatible types"
+            )
+
+    for rule_name in ("required_if", "forbidden_if"):
+        for item in rules.get(rule_name, []):
+            if not isinstance(item, dict) or set(item) != {"field", "when_field", "equals"}:
                 raise BehaviorDefinitionError(
-                    f"input.validation.date_order field '{field}' must be required"
+                    f"input.validation.{rule_name} entries must contain field, when_field, and equals"
+                )
+            target = item.get("field")
+            when_field = item.get("when_field")
+            if not isinstance(target, str) or target not in schema:
+                raise BehaviorDefinitionError(
+                    f"input.validation.{rule_name} references unknown field '{target}'"
+                )
+            require_field(when_field, rule_name)
+            expected = item.get("equals")
+            if not isinstance(expected, (str, int, float, bool)) or expected is None:
+                raise BehaviorDefinitionError(
+                    f"input.validation.{rule_name}.equals must be a scalar value"
+                )
+            when_spec = schema[when_field]
+            if _get_field_type(when_spec) == "enum" and expected not in when_spec.get("values", []):
+                raise BehaviorDefinitionError(
+                    f"input.validation.{rule_name}.equals is not an allowed value for '{when_field}'"
                 )
 
 
