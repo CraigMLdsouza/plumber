@@ -11,10 +11,9 @@
 //! outbound-only — Plumber Cloud never dials into a customer VPC, and
 //! payloads never leave the node.
 //!
-//! Bundle authentication: opt-in Ed25519 verification against a pinned,
-//! 32-byte public key. Legacy SHA-256 digests remain available only as a
-//! compatibility/integrity check when strict signature enforcement is off;
-//! they are not considered proof of publisher identity.
+//! Bundle authentication: opt-in Ed25519 verification against a pinned
+//! public key or a key-ID-based overlapping keyring. Legacy SHA-256 digests
+//! remain compatibility/integrity-only when no signing key is configured.
 
 use crate::audit::{AuditEvent, AuditLog};
 use crate::config::{Config, Rule};
