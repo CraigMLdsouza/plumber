@@ -258,13 +258,13 @@ The recommended production topology is a separately deployed Rust Core data plan
 - Kubernetes: install the Helm chart in [deploy/kubernetes/helm](deploy/kubernetes/helm/) on EKS, GKE, AKS, or a private cluster.
 - Cloud containers: reference deployments for AWS ECS/Fargate, Google Cloud Run, and Azure Container Apps live in [deploy/cloud](deploy/cloud/).
 - Python-to-Core routing: set `PLUMBER_CORE_URL` to the private Core Service address in the Python application (for example, `http://plumber-plumber-core:8080` for the documented Helm release). Gemini and Ollama calls route through this endpoint; a behavior-level `model.base_url` overrides it.
-- Shared enforcement state: Redis/Valkey supports atomic global rate limits and per-rule stateful counters across Core replicas. Set `PLUMBER_REDIS_URL` and `PLUMBER_SHARED_STATE_REQUIRED=true`; `/readyz` checks that the shared backend is reachable.
-- Authenticated policy distribution: Core supports Ed25519 policy-bundle verification against a pinned public key. Set `PLUMBER_CLOUD_POLICY_PUBLIC_KEY` and `PLUMBER_REQUIRE_SIGNED_POLICIES=true` after the Cloud publisher signing workflow is deployed; publisher-side signing/key rotation remains outstanding.
+- Shared enforcement state: Redis/Valkey supports atomic global rate limits, per-rule stateful counters, shared approval metadata/decisions, and signed-tenant nonce replay protection across Core replicas. Set `PLUMBER_REDIS_URL` and `PLUMBER_SHARED_STATE_REQUIRED=true`; `/readyz` checks that the shared backend is reachable. The current adapter expects a compatible standalone Redis/Valkey primary endpoint; Redis Cluster/Sentinel discovery is not supported.
+- Authenticated policy distribution: Core verifies Ed25519 policy bundles and supports a key-ID public-key ring with overlapping key rotation. The offline `plumber-policy` CLI generates keys and signs/verifies YAML or JSON bundles. Keep publisher private keys outside Core. The hosted Plumber Cloud policy API still needs integration with this signing workflow; do not enable strict signed-policy mode against an endpoint that does not emit matching signed bundles.
 - Prometheus: Core exports low-cardinality request counts, response classes, active requests and latency buckets at `/metrics`. Keep the scrape endpoint on the private service network.
 - Signed tenant identity: optionally require Ed25519-signed tenant assertions with Redis-backed replay protection by setting `PLUMBER_TENANT_IDENTITY_REQUIRED=true`, pinning `PLUMBER_TENANT_IDENTITY_PUBLIC_KEY`, and enabling `PLUMBER_SHARED_STATE_REQUIRED=true`. The private signing key stays at trusted ingress.
 - Cloud-native configuration: environment variables override YAML settings. In production, Core requires an upstream URL, rejects unauthenticated admin mode, and requires HTTPS plus a node token for Cloud sync. `/livez` and `/readyz` are provided for orchestrator health probes.
 
-**Remaining scaling boundary:** with Redis configured, global rate limits, stateful rule counters, pending approval metadata and decisions are shared across Core replicas. Approval records contain metadata and an invocation hash only; prompts, tool arguments and request bodies are not persisted. A Core restart still interrupts its active HTTP request, and Plumber never automatically replays a potentially side-effecting invocation. Audit buffers and local JSONL files remain node-local.
+**Remaining scaling boundary:** with Redis configured, global rate limits, stateful rule counters, pending approval metadata and decisions, and signed-tenant nonce replay protection are shared across Core replicas. Approval records contain metadata and an invocation hash only; prompts, tool arguments and request bodies are not persisted. A Core restart still interrupts its active HTTP request, and Plumber never automatically replays a potentially side-effecting invocation. Audit buffers and local JSONL files remain node-local.
 
 See [deploy/README.md](deploy/README.md) for the full production deployment guide, provider examples, security model, and configuration reference.
 
@@ -283,8 +283,8 @@ The packaged default config binds to loopback and points to a local upstream at 
 - Treat x-tenant-id and the tenant query parameter as untrusted input. Strip caller-supplied values at the ingress and inject the tenant ID from authenticated identity context.
 - Configure a strong admin token with PLUMBER_ADMIN_TOKEN. Never enable unauthenticated admin access in production.
 - Terminate TLS at a trusted ingress when traffic crosses an untrusted network.
-- Treat stateful and rate-limit counters as local to one Core process; they reset on restart and are not shared across replicas.
-- Restrict access to audit logs and define retention/rotation. The current JSONL audit file is append-oriented, not a cryptographically tamper-evident ledger.
+- Configure Redis/Valkey and `PLUMBER_SHARED_STATE_REQUIRED=true` for shared rate limits and stateful counters across replicas; without Redis, these remain process-local.
+- Restrict access to audit logs and define retention/rotation. Audit buffers and local JSONL files remain node-local and are not a cryptographically tamper-evident ledger; export them to a durable, access-controlled audit system for fleet-wide retention.
 - Store cloud and upstream credentials in a secret manager, not in source control.
 - Load-test with representative upstream latency and payload sizes before production rollout.
 
@@ -335,7 +335,7 @@ Then push a version tag matching the Python and Cargo versions, for example v0.2
 
 ## Security notes
 
-The SDK verifies release archive hashes against SHA256SUMS before extraction. This detects corruption and mismatched assets; it is not an independent signature and depends on the integrity of the GitHub release process. The current cloud policy bundle SHA-256 field is also an integrity check, not an authenticated cryptographic signature. Do not describe it as signed policy provenance.
+The SDK verifies release archive hashes against SHA256SUMS before extraction. This detects corruption and mismatched assets; it is not an independent signature and depends on the integrity of the GitHub release process. On current `main`, Core additionally supports Ed25519-authenticated policy bundles and key-ID-based key rotation. This capability is not retroactively included in the published v0.2.1 release, and hosted Cloud signing must be integrated before strict signed-policy enforcement is enabled.
 
 See SECURITY.md for deployment and vulnerability-reporting details.
 
