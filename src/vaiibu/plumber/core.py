@@ -90,7 +90,10 @@ def get_platform_target(
 
     elif system_name == "darwin":
         if machine_name == "arm64":
-            return "aarch64-apple-darwin"
+            raise CoreBinaryError(
+                "Plumber Core does not currently publish a prebuilt macOS Apple Silicon "
+                "binary. Build plumber-core from source or set VAIIBU_PLUMBER_CORE_PATH."
+            )
         if machine_name == "x86_64":
             return "x86_64-apple-darwin"
 
@@ -101,7 +104,7 @@ def get_platform_target(
     raise CoreBinaryError(
         f"Unsupported Plumber Core platform: {system or platform.system()} / "
         f"{machine or platform.machine()}. "
-        "Supported targets: Linux x86_64/aarch64 (glibc), macOS x86_64/arm64, "
+        "Supported targets: Linux x86_64/aarch64 (glibc), macOS x86_64, "
         "and Windows x86_64. Set VAIIBU_PLUMBER_CORE_PATH to use your own build."
     )
 
