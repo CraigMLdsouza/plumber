@@ -392,7 +392,7 @@ def _validate_input_config(input_cfg: dict, schema: dict | None = None) -> None:
     if not isinstance(schema, dict):
         raise BehaviorDefinitionError("input.schema must be a mapping")
 
-    allowed = {"schema", "extra_fields", "ignore_fields", "validation"}
+    allowed = {"schema", "extra_fields", "ignore_fields", "prompt_fields", "validation"}
     unknown = set(input_cfg) - allowed
     if unknown:
         raise BehaviorDefinitionError(f"input has unknown key(s): {sorted(unknown)}")
@@ -406,6 +406,21 @@ def _validate_input_config(input_cfg: dict, schema: dict | None = None) -> None:
         raise BehaviorDefinitionError("input.ignore_fields must be a list of non-empty field names")
     if len(set(ignored)) != len(ignored):
         raise BehaviorDefinitionError("input.ignore_fields cannot contain duplicates")
+    prompt_fields = input_cfg.get("prompt_fields")
+    if prompt_fields is not None:
+        if not isinstance(prompt_fields, list) or not all(
+            isinstance(field, str) and field for field in prompt_fields
+        ):
+            raise BehaviorDefinitionError(
+                "input.prompt_fields must be a list of non-empty field names"
+            )
+        if len(set(prompt_fields)) != len(prompt_fields):
+            raise BehaviorDefinitionError("input.prompt_fields cannot contain duplicates")
+        unknown_prompt_fields = sorted(set(prompt_fields) - set(schema))
+        if unknown_prompt_fields:
+            raise BehaviorDefinitionError(
+                f"input.prompt_fields references unknown schema field(s): {unknown_prompt_fields}"
+            )
     overlap = sorted(set(ignored) & set(schema))
     if overlap:
         raise BehaviorDefinitionError(
@@ -764,6 +779,11 @@ def prepare_input(input_data: dict, input_config: dict) -> tuple[dict, dict]:
         "ignored_fields": sorted(ignored_fields),
         "missing_fields": sorted(missing_fields),
         "coerced_fields": sorted(coerced_fields),
+        "prompt_fields": (
+            list(input_config["prompt_fields"])
+            if "prompt_fields" in input_config
+            else None
+        ),
     }
     return prepared, handling
 
@@ -2007,7 +2027,13 @@ def run_behavior(name: str, input_data: dict) -> tuple[dict, dict]:
     input_data, input_handling = prepare_input(input_data, behavior["input"])
     validate_input(input_data, input_schema, behavior["input"])
     system_prompt = build_system_prompt(output_schema)
-    user_prompt = build_user_prompt(input_data)
+    prompt_fields = behavior["input"].get("prompt_fields")
+    prompt_input = (
+        {field: input_data[field] for field in prompt_fields if field in input_data}
+        if prompt_fields is not None
+        else input_data
+    )
+    user_prompt = build_user_prompt(prompt_input)
 
     # --- Contract-driven short-circuit for tiny inputs (opt-in) ---
     # YAML:
