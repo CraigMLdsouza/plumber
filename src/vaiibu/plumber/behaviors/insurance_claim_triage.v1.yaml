@@ -21,6 +21,11 @@ input:
   ignore_fields:
     - fraud_reported
     - _c39
+  # Only this field is needed to produce this behavior's result.
+  # Identifiers and location fields remain schema-validated but are not sent
+  # to a model if deterministic execution ever falls through.
+  prompt_fields:
+    - incident_severity
 
   schema:
     months_as_customer: {type: integer, coerce: true, minimum: 0}
