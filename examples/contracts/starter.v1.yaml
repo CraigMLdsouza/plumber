@@ -1,4 +1,4 @@
-# Copy this file to your project's contracts/<name>.v1.yaml.
+# Copy this file to your project's contracts/order_record.v1.yaml.
 name: order_record.v1
 version: "1.0.0"
 description: Reusable input boundary for an order-record source.
@@ -22,6 +22,7 @@ input:
     quantity: {type: integer, coerce: true, minimum: 1}
     minimum_order_quantity: {type: integer, coerce: true, minimum: 1}
     unit_price: {type: float, coerce: true, minimum: 0}
+    amount_limit: {type: float, coerce: true, minimum: 0}
     list_amount: {type: float, coerce: true, minimum: 0.01}
     discount_amount: {type: float, coerce: true, minimum: 0}
     discount_pct: {type: float, coerce: true, minimum: 0, maximum: 100}
