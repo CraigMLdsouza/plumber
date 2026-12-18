@@ -72,6 +72,8 @@ spec:
               value: "{{ .Values.config.requireSignedPolicies }}"
             - name: PLUMBER_CLOUD_POLICY_PUBLIC_KEY
               value: {{ .Values.config.cloudPolicyPublicKey | quote }}
+            - name: PLUMBER_CLOUD_POLICY_PUBLIC_KEYS
+              value: {{ .Values.config.cloudPolicyPublicKeys | toJson | quote }}
             - name: PLUMBER_REDIS_URL
               valueFrom:
                 secretKeyRef:
