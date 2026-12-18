@@ -417,6 +417,18 @@ def _validate_schema_definition(schema: dict, label: str) -> None:
                 f"{label} field '{field}' optional must be a boolean"
             )
 
+        common_spec_keys = {"type", "optional", "values", "items"}
+        input_spec_keys = {
+            "coerce", "missing_values", "minimum", "maximum", "aliases",
+            "strip", "lowercase", "pattern", "min_length", "max_length",
+        }
+        allowed_spec_keys = common_spec_keys | (input_spec_keys if label == "input" else set())
+        unknown_spec_keys = set(spec) - allowed_spec_keys
+        if unknown_spec_keys:
+            raise BehaviorDefinitionError(
+                f"{label} field '{field}' has unknown schema option(s): {sorted(unknown_spec_keys)}"
+            )
+
         # These are input-boundary features. They are deliberately opt-in so
         # output validation remains strict and model output is never coerced.
         if label == "input":
@@ -429,6 +441,16 @@ def _validate_schema_definition(schema: dict, label: str) -> None:
                     raise BehaviorDefinitionError(
                         f"input field '{field}' coerce is supported only for integer, float, and boolean"
                     )
+
+            for option in ("strip", "lowercase"):
+                if option in spec and not isinstance(spec[option], bool):
+                    raise BehaviorDefinitionError(
+                        f"input field '{field}' {option} must be a boolean"
+                    )
+            if spec.get("lowercase", False) and ftype not in ("string", "enum"):
+                raise BehaviorDefinitionError(
+                    f"input field '{field}' lowercase is supported only for string and enum fields"
+                )
 
             if "missing_values" in spec:
                 markers = spec["missing_values"]
@@ -453,7 +475,7 @@ def _validate_schema_definition(schema: dict, label: str) -> None:
                         raise BehaviorDefinitionError(
                             f"input field '{field}' {bound} is supported only for integer or float fields"
                         )
-                    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(float(value)):
+                    if not _finite_number(value):
                         raise BehaviorDefinitionError(
                             f"input field '{field}' {bound} must be a finite number"
                         )
@@ -461,6 +483,37 @@ def _validate_schema_definition(schema: dict, label: str) -> None:
                 raise BehaviorDefinitionError(
                     f"input field '{field}' minimum cannot exceed maximum"
                 )
+
+            for length_option in ("min_length", "max_length"):
+                if length_option in spec:
+                    value = spec[length_option]
+                    if ftype not in ("string", "enum", "array"):
+                        raise BehaviorDefinitionError(
+                            f"input field '{field}' {length_option} requires string, enum, or array"
+                        )
+                    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                        raise BehaviorDefinitionError(
+                            f"input field '{field}' {length_option} must be a non-negative integer"
+                        )
+            if (
+                "min_length" in spec and "max_length" in spec
+                and spec["min_length"] > spec["max_length"]
+            ):
+                raise BehaviorDefinitionError(
+                    f"input field '{field}' min_length cannot exceed max_length"
+                )
+
+            if "pattern" in spec:
+                if ftype not in ("string", "enum") or not isinstance(spec["pattern"], str):
+                    raise BehaviorDefinitionError(
+                        f"input field '{field}' pattern requires a string or enum field and a regex string"
+                    )
+                try:
+                    re.compile(spec["pattern"])
+                except re.error as exc:
+                    raise BehaviorDefinitionError(
+                        f"input field '{field}' pattern is not a valid regex: {exc}"
+                    )
 
 
 
