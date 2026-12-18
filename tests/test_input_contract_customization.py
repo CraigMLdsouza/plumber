@@ -10,6 +10,7 @@ import pytest
 
 from vaiibu.plumber import (
     BehaviorDefinitionError,
+    ContractValidator,
     InputContractError,
     lint_behavior,
     lint_contract,
@@ -487,8 +488,11 @@ def test_health_claim_contract_validates_financial_integrity_without_model():
         "claim_status": "Approved",
         "claim_settlement_type": "Partial",
     })
-    prepared, handling = validate_contract("health_insurance_claims.v1", record)
+    validator = ContractValidator("health_insurance_claims.v1")
+    prepared, handling = validator.validate(record)
+    prepared_again, _ = validator.validate(record)
     assert prepared["settled_amount_inr"] == 50
+    assert prepared_again == prepared
     assert handling["prompt_fields"] == []
 
 
