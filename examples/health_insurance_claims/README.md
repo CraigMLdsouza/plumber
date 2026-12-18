@@ -49,3 +49,26 @@ The demo behavior `health_claim_status_echo.v1` references the contract using
 `contract: health_insurance_claims.v1`. It contains no duplicate input
 schema. Multiple behaviors can reference the same contract, and the runtime
 trace includes its name, version, and hash.
+
+
+## Reproducible benchmark
+
+The repository includes `benchmarks/contract_benchmark.py` for an aggregate,
+model-free CSV validation run. It constructs `ContractValidator` once, reports
+accepted/rejected totals, CSV throughput, per-record validation latency, and
+the counts of explicit missing-value handling and coercions. It does not emit
+or store row payloads.
+
+Run it locally with a private CSV:
+
+```bash
+python -m pip install "vaiibu-plumber==0.2.1"
+python benchmarks/contract_benchmark.py ./dataset.csv \
+  --contract health_insurance_claims.v1 \
+  --json-out benchmark-results.json \
+  --fail-on-reject
+```
+
+The demonstration dataset used for the published benchmark is not distributed
+with this repository. The checked-in result contains aggregate measurements
+only; benchmark timing is machine-specific.
