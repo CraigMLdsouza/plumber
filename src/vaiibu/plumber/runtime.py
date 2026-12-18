@@ -198,48 +198,131 @@ def _write_failure_log(name: str, model_cfg: dict, err: Exception, raw: str | No
             fh.write(record)
 
 
-def load_behavior_raw(name: str) -> dict:
-    """Load behavior YAML with absolutely minimal validation.
-    This version only rejects:
-    - bad filenames (path traversal)
-    - YAML parse errors
-    - non-mapping root
-    - missing top-level required sections
-    It intentionally does NOT validate config details, so that lint_behavior()
-    can aggregate ALL errors and report them to the user at once.
-
-    Runtime code uses load_behavior_strict() instead.
-    """
-    # name is treated literally as the filename stem, supporting e.g. "summarize_ticket.v2".
-    # Reject path separators / traversal so a behavior name can never escape behaviors/.
-    if not name or "/" in name or "\\" in name or name in (".", "..") or "\x00" in name:
+def _validate_resource_name(name: str, resource: str) -> None:
+    if (
+        not isinstance(name, str)
+        or not name
+        or "/" in name
+        or "\\" in name
+        or name in (".", "..")
+        or "\\x00" in name
+    ):
         raise BehaviorDefinitionError(
-            f"Invalid behavior name {name!r}: must be a plain file stem (no path separators)"
+            f"Invalid {resource} name {name!r}: must be a plain file stem (no path separators)"
         )
-    # Prefer packaged, versioned contracts. Allow a project-local behaviors/
-    # directory as an explicit override/fallback for user-defined contracts.
-    pkg_behaviors = Path(__file__).parent / "behaviors"
-    packaged_path = pkg_behaviors / f"{name}.yaml"
-    local_path = Path.cwd() / "behaviors" / f"{name}.yaml"
-    path = packaged_path if packaged_path.is_file() else local_path
+
+
+def load_contract_raw(name: str) -> dict:
+    """Load a reusable input contract without executing a behavior or model."""
+    _validate_resource_name(name, "contract")
+    package_dir = Path(__file__).parent / "contracts"
+    project_dir = Path.cwd() / "contracts"
+    project_path = project_dir / f"{name}.yaml"
+    package_path = package_dir / f"{name}.yaml"
+
+    # Project contracts intentionally take precedence, so a project can
+    # customize or version its own policy without changing installed files.
+    path = project_path if project_path.is_file() else package_path
     if not path.is_file():
         raise BehaviorDefinitionError(
-            f"Behavior '{name}' was not found in the installed package or "
-            f"the current project's behaviors/ directory."
+            f"Contract '{name}' was not found in the current project's contracts/ "
+            "directory or the installed package."
         )
+
+    raw_bytes = path.read_bytes()
+    try:
+        contract = yaml.safe_load(raw_bytes)
+    except yaml.YAMLError as exc:
+        raise BehaviorDefinitionError(f"Contract YAML is invalid: {path}: {exc}") from exc
+
+    if not isinstance(contract, dict):
+        raise BehaviorDefinitionError(
+            f"Contract YAML must be a mapping at the top level: {path}"
+        )
+
+    allowed = {"name", "version", "description", "input"}
+    unknown = set(contract) - allowed
+    if unknown:
+        raise BehaviorDefinitionError(
+            f"Contract '{name}' has unknown top-level keys: {sorted(unknown)}"
+        )
+    if contract.get("name") != name:
+        raise BehaviorDefinitionError(
+            f"Contract file '{name}.yaml' must declare name: {name}"
+        )
+    version = contract.get("version")
+    if not isinstance(version, str) or not version.strip():
+        raise BehaviorDefinitionError(
+            f"Contract '{name}' must declare a non-empty string version"
+        )
+    description = contract.get("description", "")
+    if description and not isinstance(description, str):
+        raise BehaviorDefinitionError(
+            f"Contract '{name}' description must be a string"
+        )
+    input_config = contract.get("input")
+    if not isinstance(input_config, dict) or not isinstance(input_config.get("schema"), dict):
+        raise BehaviorDefinitionError(
+            f"Contract '{name}' must contain an input mapping with a schema mapping"
+        )
+
+    contract["__hash__"] = hashlib.sha256(raw_bytes).hexdigest()
+    contract["__source__"] = str(path)
+    return contract
+
+
+def load_behavior_raw(name: str) -> dict:
+    """Load a behavior YAML file and resolve any reusable input contract.
+
+    This loader performs only enough validation to let lint_behavior aggregate
+    configuration errors. It does not validate nested schema details.
+    """
+    _validate_resource_name(name, "behavior")
+    pkg_behaviors = Path(__file__).parent / "behaviors"
+    project_behaviors = Path.cwd() / "behaviors"
+    project_path = project_behaviors / f"{name}.yaml"
+    package_path = pkg_behaviors / f"{name}.yaml"
+
+    # Project-local behaviors can intentionally override packaged examples.
+    path = project_path if project_path.is_file() else package_path
+    if not path.is_file():
+        raise BehaviorDefinitionError(
+            f"Behavior '{name}' was not found in the current project's behaviors/ "
+            "directory or the installed package."
+        )
+
     raw_bytes = path.read_bytes()
     try:
         behavior = yaml.safe_load(raw_bytes)
-    except yaml.YAMLError as e:
-        raise BehaviorDefinitionError(f"Behavior YAML is invalid: {path}: {e}")
+    except yaml.YAMLError as exc:
+        raise BehaviorDefinitionError(f"Behavior YAML is invalid: {path}: {exc}") from exc
 
     if not isinstance(behavior, dict):
         raise BehaviorDefinitionError(
             f"Behavior YAML must be a mapping at the top level, got {type(behavior).__name__}: {path}"
         )
 
-    # Attach fingerprint — SHA256 of the raw YAML bytes (Change 5)
-    behavior["__hash__"] = hashlib.sha256(raw_bytes).hexdigest()
+    contract_meta = None
+    contract_name = behavior.get("contract")
+    if contract_name is not None:
+        if "input" in behavior:
+            raise BehaviorDefinitionError(
+                "A behavior that references 'contract' must not also define its own 'input' block. "
+                "Edit the project contract or create a new contract version instead."
+            )
+        contract = load_contract_raw(contract_name)
+        behavior["input"] = contract["input"]
+        contract_meta = {
+            "name": contract["name"],
+            "version": contract["version"],
+            "hash": contract["__hash__"],
+        }
+        behavior["__contract__"] = contract_meta
+        behavior["__hash__"] = hashlib.sha256(
+            raw_bytes + bytes.fromhex(contract["__hash__"])
+        ).hexdigest()
+    else:
+        behavior["__hash__"] = hashlib.sha256(raw_bytes).hexdigest()
 
     required_sections = {"name", "model", "input", "output"}
     missing = required_sections - set(behavior.keys())
