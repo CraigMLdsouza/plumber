@@ -27,6 +27,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::Response,
 };
+use futures_util::{stream, StreamExt};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
@@ -545,8 +546,17 @@ async fn forward(
             if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
                 state.credentials.note_failure();
             }
-            // Cap the upstream response body size to prevent OOM (PRD §4.1 Resource Exhaustion).
+            // Responses are streamed to the caller; do not buffer an entire
+            // model response or SSE stream in Core memory. Enforce the same
+            // configured byte ceiling on known and chunked response bodies.
             let limit = state.cfg.max_body_bytes;
+            if up.content_length().is_some_and(|length| length > limit as u64) {
+                audit_event(state, tenant, request_id, uri.path(), method.as_str(),
+                    &tool_name, "block", vec!["__body_exceeded__".into()],
+                    vec![format!("upstream response exceeds {limit} bytes")], started);
+                return json_response(StatusCode::PAYLOAD_TOO_LARGE,
+                    &format!(r#"{{"error":"upstream_response_too_large","limit_bytes":{limit}}}"#));
+            }
             let resp_headers = up.headers().clone();
             let mut response_connection_tokens: Vec<String> = Vec::new();
             for value in resp_headers.get_all("connection").iter() {
@@ -557,25 +567,45 @@ async fn forward(
                     );
                 }
             }
-            let resp_bytes = match up.bytes().await {
-                Ok(b) if b.len() <= limit => b,
-                Ok(_) => {
-                    audit_event(state, tenant, request_id, uri.path(), method.as_str(),
-                        &tool_name, "block", vec!["__body_exceeded__".into()],
-                        vec![format!("upstream response exceeds {limit} bytes")], started);
-                    return json_response(StatusCode::PAYLOAD_TOO_LARGE,
-                        &format!(r#"{{"error":"upstream_response_too_large","limit_bytes":{limit}}}"#));
-                }
-                Err(_) => {
-                    audit_event(state, tenant, request_id, uri.path(), method.as_str(),
-                        &tool_name, "block", vec!["__upstream__".into()],
-                        vec!["upstream response read failed".into()], started);
-                    return json_response(StatusCode::BAD_GATEWAY, r#"{"error":"upstream_read_failed"}"#);
-                }
-            };
+            let upstream_body = up.bytes_stream();
+            let response_stream = stream::unfold(
+                (upstream_body, 0usize, false),
+                move |(mut source, total, terminated)| async move {
+                    if terminated {
+                        return None;
+                    }
+                    match source.next().await {
+                        Some(Ok(chunk)) => {
+                            let next_total = total.saturating_add(chunk.len());
+                            if next_total > limit {
+                                tracing::warn!(
+                                    limit_bytes = limit,
+                                    "upstream response stream exceeded configured body limit; terminating stream"
+                                );
+                                let error = std::io::Error::new(
+                                    std::io::ErrorKind::InvalidData,
+                                    "upstream response exceeded configured body limit",
+                                );
+                                Some((Err(error), (source, next_total, true)))
+                            } else {
+                                Some((Ok(chunk), (source, next_total, false)))
+                            }
+                        }
+                        Some(Err(error)) => {
+                            tracing::warn!(%error, "upstream response stream failed");
+                            let io_error = std::io::Error::new(
+                                std::io::ErrorKind::Other,
+                                "upstream response stream failed",
+                            );
+                            Some((Err(io_error), (source, total, true)))
+                        }
+                        None => None,
+                    }
+                },
+            );
             audit_event(state, tenant, request_id, uri.path(), method.as_str(), &tool_name,
                 "allow", vec![], vec![], started);
-            let mut response = Response::new(Body::from(resp_bytes));
+            let mut response = Response::new(Body::from_stream(response_stream));
             *response.status_mut() = status;
             for (k, v) in resp_headers.iter() {
                 let name = k.as_str().to_ascii_lowercase();
