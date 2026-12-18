@@ -16,7 +16,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Existing release tag to build and publish (for example v0.2.1)"
+        description: "Existing release tag to build and publish (for example v0.2.2)"
         required: true
         type: string
 
@@ -27,7 +27,7 @@ permissions:
 
 jobs:
   build-core:
-    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v0.2.1]'))
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
     name: Build Core (${{ matrix.target }})
     strategy:
       fail-fast: false
@@ -59,7 +59,7 @@ jobs:
       - name: Verify tag and source versions
         shell: bash
         env:
-          PLUMBER_RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v0.2.1]') && 'v0.2.1') || github.ref_name }}
+          PLUMBER_RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
         run: |
           python - <<'PY'
           import os, re, tomllib
@@ -102,7 +102,7 @@ jobs:
           if-no-files-found: error
 
   publish-release:
-    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v0.2.1]'))
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
     name: Publish GitHub release and Python package
     needs: build-core
     runs-on: ubuntu-latest
@@ -145,7 +145,7 @@ jobs:
       - name: Publish GitHub release assets
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v0.2.1]') && 'v0.2.1') || github.ref_name }}
+          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: release-assets/*
@@ -154,7 +154,7 @@ jobs:
 
 
   publish-container:
-    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v0.2.1]'))
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
     name: Publish Rust Core container image to GHCR
     needs: build-core
     runs-on: ubuntu-latest
@@ -178,7 +178,7 @@ jobs:
         with:
           images: ghcr.io/craigmldsouza/plumber-core
           tags: |
-            type=semver,pattern={{version}},value=${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-v0.2.1]') && 'v0.2.1') || github.ref_name }}
+            type=semver,pattern={{version}},value=${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.ref_name }}
             type=raw,value=latest
       - name: Publish multi-architecture Core image
         uses: docker/build-push-action@v6
