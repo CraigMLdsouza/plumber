@@ -1,0 +1,161 @@
+"""Tests for configurable input-boundary contracts."""
+
+import re
+from contextlib import redirect_stdout
+from io import StringIO
+from textwrap import dedent
+
+import pytest
+
+from vaiibu.plumber import (
+    BehaviorDefinitionError,
+    InputContractError,
+    lint_behavior,
+    run_behavior,
+)
+
+
+def _write_behavior(tmp_path, monkeypatch, name, source):
+    monkeypatch.chdir(tmp_path)
+    behavior_dir = tmp_path / "behaviors"
+    behavior_dir.mkdir(exist_ok=True)
+    (behavior_dir / f"{name}.yaml").write_text(dedent(source), encoding="utf-8")
+    return name
+
+
+def _contract_source():
+    return """
+    name: input_boundary_contract_test
+    model: {provider: ollama, name: unused-in-deterministic-tests}
+    input:
+      ignore_fields: [historical_label, empty_export_column]
+      schema:
+        severity:
+          type: enum
+          values: [Major Damage, Minor Damage]
+        vehicle_count: {type: integer, coerce: true, minimum: 1, maximum: 10}
+        collision_type:
+          type: enum
+          optional: true
+          missing_values: ["?"]
+          values: [Front Collision, Rear Collision]
+        policy_bind_date: {type: datetime}
+        incident_date: {type: datetime}
+        total: {type: integer, coerce: true, minimum: 0}
+        injury: {type: integer, coerce: true, minimum: 0}
+        property: {type: integer, coerce: true, minimum: 0}
+        vehicle: {type: integer, coerce: true, minimum: 0}
+        incident_location: string
+      validation:
+        sum_equals:
+          - total: total
+            components: [injury, property, vehicle]
+        date_order:
+          - earlier: policy_bind_date
+            later: incident_date
+    output:
+      schema:
+        severity_band:
+          type: enum
+          values: [major_damage, minor_damage]
+        scope_note: string
+    deterministic:
+      enabled: true
+      input_field: severity
+      output_field: severity_band
+      keyword_rules:
+        major_damage: ["Major Damage"]
+        minor_damage: ["Minor Damage"]
+      defaults:
+        scope_note: "Source category only; not an adjudication."
+    """
+
+
+def _sample_input():
+    return {
+        "severity": "Major Damage",
+        "vehicle_count": "2",
+        "collision_type": "?",
+        "policy_bind_date": "2014-10-17",
+        "incident_date": "2015-01-25",
+        "total": "60",
+        "injury": "10",
+        "property": "20",
+        "vehicle": "30",
+        "incident_location": "private claimant address",
+        "historical_label": "Y",
+        "empty_export_column": "",
+    }
+
+
+def test_input_boundary_supports_csv_coercion_missing_values_and_explicit_ignores(
+    tmp_path, monkeypatch, capsys
+):
+    name = _write_behavior(tmp_path, monkeypatch, "input_boundary_contract_test", _contract_source())
+
+    lint_behavior(name)
+    result, trace = run_behavior(name, _sample_input())
+
+    assert result["severity_band"] == "major_damage"
+    assert trace["decision_mode"] == "deterministic"
+    assert trace["input_handling"] == {
+        "ignored_fields": ["empty_export_column", "historical_label"],
+        "missing_fields": ["collision_type"],
+        "coerced_fields": ["injury", "property", "total", "vehicle", "vehicle_count"],
+    }
+    # Contract validation must not echo claim addresses or other raw input values.
+    assert "private claimant address" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("total", "61", "sum_equals rule failed"),
+        ("incident_date", "2014-10-16", "date_order rule failed"),
+        ("vehicle_count", "11", "above maximum 10"),
+    ],
+)
+def test_input_contract_rejects_semantic_and_range_violations(
+    tmp_path, monkeypatch, field, value, message
+):
+    name = _write_behavior(tmp_path, monkeypatch, "input_boundary_contract_test", _contract_source())
+    payload = _sample_input()
+    payload[field] = value
+
+    with pytest.raises(InputContractError, match=re.escape(message)):
+        run_behavior(name, payload)
+
+
+def test_unlisted_extra_columns_remain_rejected_by_default(tmp_path, monkeypatch):
+    name = _write_behavior(tmp_path, monkeypatch, "input_boundary_contract_test", _contract_source())
+    payload = _sample_input()
+    payload["unexpected_column"] = "not silently accepted"
+
+    with pytest.raises(InputContractError, match="unexpected fields"):
+        run_behavior(name, payload)
+
+
+def test_linter_rejects_missing_markers_on_required_fields(tmp_path, monkeypatch):
+    name = _write_behavior(
+        tmp_path,
+        monkeypatch,
+        "invalid_required_missing_marker",
+        """
+        name: invalid_required_missing_marker
+        model: {provider: ollama, name: unused}
+        input:
+          schema:
+            category:
+              type: enum
+              values: [a, b]
+              missing_values: ["?"]
+        output: {schema: {result: string}}
+        """,
+    )
+
+    with pytest.raises(BehaviorDefinitionError, match="missing_values requires optional"):
+        lint_behavior(name)
+
+
+def test_bundled_insurance_contract_lints():
+    lint_behavior("insurance_claim_triage.v1")
