@@ -413,7 +413,9 @@ def _validate_input_config(input_cfg: dict) -> None:
             f"Unknown input validation rule(s): {sorted(unknown_rules)}. "
             f"Supported: {sorted(VALID_INPUT_VALIDATION_RULES)}"
         )
-
+    for rule_name in VALID_INPUT_VALIDATION_RULES:
+        if rule_name in rules and not isinstance(rules[rule_name], list):
+            raise BehaviorDefinitionError(f"input.validation.{rule_name} must be a list")
     for item in rules.get("sum_equals", []):
         if not isinstance(item, dict) or set(item) - {"total", "components", "tolerance"}:
             raise BehaviorDefinitionError(
@@ -429,9 +431,14 @@ def _validate_input_config(input_cfg: dict) -> None:
                 "input.validation.sum_equals.components must be a non-empty list of field names"
             )
         tolerance = item.get("tolerance", 0)
-        if isinstance(tolerance, bool) or not isinstance(tolerance, (int, float)) or tolerance < 0:
+        if (
+            isinstance(tolerance, bool)
+            or not isinstance(tolerance, (int, float))
+            or not math.isfinite(float(tolerance))
+            or tolerance < 0
+        ):
             raise BehaviorDefinitionError(
-                "input.validation.sum_equals.tolerance must be a non-negative number"
+                "input.validation.sum_equals.tolerance must be a finite non-negative number"
             )
 
     for item in rules.get("date_order", []):
@@ -690,7 +697,7 @@ def prepare_input(input_data: dict, input_config: dict) -> tuple[dict, dict]:
                 field_type = _get_field_type(spec)
                 try:
                     if field_type == "integer":
-                        if not re.fullmatch(r"[+-]?\\d+", raw):
+                        if not re.fullmatch(r"[+-]?\d+", raw):
                             raise ValueError("not an integer literal")
                         prepared[field] = int(raw)
                     elif field_type == "float":
@@ -728,6 +735,11 @@ def _validate_input_constraints(input_data: dict, input_config: dict) -> None:
         total_field = rule["total"]
         component_fields = rule["components"]
         tolerance = float(rule.get("tolerance", 0))
+        if any(field not in input_data for field in [total_field, *component_fields]):
+            raise InputContractError(
+                f"Input sum_equals rule cannot run because one or more configured fields are missing: "
+                f"{[total_field, *component_fields]}"
+            )
         values = [input_data[field] for field in component_fields]
         total = input_data[total_field]
         if not all(isinstance(value, (int, float)) and not isinstance(value, bool)
@@ -743,6 +755,10 @@ def _validate_input_constraints(input_data: dict, input_config: dict) -> None:
     for rule in rules.get("date_order", []):
         earlier_field = rule["earlier"]
         later_field = rule["later"]
+        if earlier_field not in input_data or later_field not in input_data:
+            raise InputContractError(
+                f"Input date_order rule cannot run because '{earlier_field}' or '{later_field}' is missing"
+            )
         try:
             earlier = datetime.fromisoformat(input_data[earlier_field].replace("Z", "+00:00"))
             later = datetime.fromisoformat(input_data[later_field].replace("Z", "+00:00"))
