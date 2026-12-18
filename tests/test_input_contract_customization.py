@@ -103,6 +103,7 @@ def test_input_boundary_supports_csv_coercion_missing_values_and_explicit_ignore
         "ignored_fields": ["empty_export_column", "historical_label"],
         "missing_fields": ["collision_type"],
         "coerced_fields": ["injury", "property", "total", "vehicle", "vehicle_count"],
+        "prompt_fields": None,
     }
     # Contract validation must not echo claim addresses or other raw input values.
     assert "private claimant address" not in capsys.readouterr().out
