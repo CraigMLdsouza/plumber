@@ -354,7 +354,8 @@ GitHub Actions tests Python 3.10–3.13 and builds/tests the Rust Core. Tagging 
 ## Documentation and benchmark
 
 - **Online documentation:** https://vaiibu.vercel.app/plumber
-- **Release:** [Plumber v0.2.2](https://github.com/CraigMLdsouza/plumber/releases/tag/v0.2.2)
+- **Release candidate:** [Plumber v0.2.2](https://github.com/CraigMLdsouza/plumber/releases/tag/v0.2.2) (merged to `main`; publication is pending the `v0.2.2` tag)
+- **Latest published release:** v0.2.1
 - **Reproducible benchmarks:** see [benchmarks/README.md](benchmarks/README.md) and [benchmarks/contract_benchmark.py](benchmarks/contract_benchmark.py).
 
 The v0.2.1 health-claims source-snapshot benchmark validated 15,000 rows across 58 columns with 15,000 accepted and 0 rejected. One local Linux x86_64 / Python 3.13.5 run measured 5,661.81 rows/second including CSV parsing; validator-only p99 was 0.5192 ms. This is one machine-specific source-snapshot measurement, not a cross-platform guarantee or an independent local installation of the PyPI wheel. The private sample CSV is not published.
