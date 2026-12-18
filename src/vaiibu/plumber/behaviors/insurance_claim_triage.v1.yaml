@@ -125,14 +125,14 @@ input:
       type: enum
       optional: true
       missing_values: ["?"]
-      values: [NO, YES]
+      values: ["NO", "YES"]
     bodily_injuries: {type: integer, coerce: true, minimum: 0}
     witnesses: {type: integer, coerce: true, minimum: 0}
     police_report_available:
       type: enum
       optional: true
       missing_values: ["?"]
-      values: [NO, YES]
+      values: ["NO", "YES"]
     total_claim_amount: {type: integer, coerce: true, minimum: 0}
     injury_claim: {type: integer, coerce: true, minimum: 0}
     property_claim: {type: integer, coerce: true, minimum: 0}
