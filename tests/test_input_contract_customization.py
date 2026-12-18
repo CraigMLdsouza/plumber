@@ -496,3 +496,39 @@ def test_contract_cli_commands_are_registered():
     args = build_parser().parse_args(["contract", "validate", "health_insurance_claims.v1", "--input", "{}"])
     assert args.command == "contract"
     assert args.contract_action == "validate"
+
+
+
+def test_starter_contract_template_can_be_copied_and_linted(tmp_path, monkeypatch):
+    template = (
+        Path(__file__).resolve().parents[1]
+        / "examples"
+        / "contracts"
+        / "starter.v1.yaml"
+    )
+    name = _write_contract(
+        tmp_path,
+        monkeypatch,
+        "order_record.v1",
+        template.read_text(encoding="utf-8"),
+    )
+    lint_contract(name)
+    prepared, _ = validate_contract(
+        name,
+        {
+            "legacy_order_no": "AB-123456",
+            "status": "FULFILLED",
+            "quantity": "3",
+            "minimum_order_quantity": "2",
+            "unit_price": "5.00",
+            "amount_limit": "20.00",
+            "list_amount": "100.00",
+            "discount_amount": "10.00",
+            "discount_pct": "10.0",
+            "active": "yes",
+            "optional_reference": "REF-22",
+        },
+    )
+    assert prepared["order_id"] == "AB-123456"
+    assert prepared["status"] == "fulfilled"
+    assert prepared["quantity"] == 3
