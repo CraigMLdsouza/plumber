@@ -28,6 +28,7 @@ def test_behavior_contracts_are_bundled():
     assert "summarize_ticket" in plumber.BEHAVIORS
     assert "triage_lead" in plumber.BEHAVIORS
     assert "insurance_claim_triage.v1" in plumber.BEHAVIORS
+    assert "insurance_claims.v1" in plumber.CONTRACTS
     assert "health_claim_status_echo.v1" in plumber.BEHAVIORS
 
 
