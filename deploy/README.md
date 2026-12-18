@@ -36,6 +36,8 @@ kubectl create secret generic plumber-core-cloud --from-literal=token="$PLUMBER_
 helm upgrade --install plumber ./deploy/kubernetes/helm \
   --set config.upstreamUrl=https://generativelanguage.googleapis.com \
   --set config.cloudUrl=https://YOUR-PLUMBER-CLOUD \
+  --set config.requireSignedPolicies=true \
+  --set config.cloudPolicyPublicKey="$PLUMBER_CLOUD_POLICY_PUBLIC_KEY" \
   --set secrets.adminTokenSecret.name=plumber-core-admin \
   --set secrets.cloudNodeTokenSecret.name=plumber-core-cloud
 ~~~
@@ -98,6 +100,7 @@ For non-Python clients, point the provider base URL or MCP server URL at the Cor
 - Set PLUMBER_ENV=production. Core refuses to start without PLUMBER_UPSTREAM_URL, rejects unauthenticated admin mode, and requires HTTPS plus a node token when Cloud sync is configured.
 - Use PLUMBER_ADMIN_TOKEN from a secret manager.
 - When Cloud sync is enabled in production, use HTTPS and a node token. mTLS is available through certificate/key/CA file settings.
+- Enable `PLUMBER_REQUIRE_SIGNED_POLICIES=true` after the policy publisher is signing with Ed25519, and pin the publisher's 32-byte public key in `PLUMBER_CLOUD_POLICY_PUBLIC_KEY`. Keep the private signing key in a dedicated secret manager or signing service; never on Core nodes.
 - Set resource requests/limits and configure startup, liveness, and readiness probes.
 - Keep audit files on durable storage or send metadata-only telemetry to an approved destination. Define retention and rotation.
 - Pin images by release version and preferably OCI digest; promote the same image between environments.
@@ -105,7 +108,32 @@ For non-Python clients, point the provider base URL or MCP server URL at the Cor
 - Keep one replica when `require-approval` rules are enabled; pending approval records are still process-local.
 - Load-test with real upstream latency, model payload sizes, provider timeouts, and expected concurrency.
 
-## 8. Configuration environment variables
+## 9. Authenticated policy bundles
+
+Core can verify Plumber Cloud policy bundles using Ed25519 and a public key pinned in local configuration. This is a publisher-authentication check; TLS protects transport, while the signature allows a node to reject a bundle even if it arrives through an otherwise trusted connection.
+
+1. Configure the publisher to sign the canonical policy payload using an Ed25519 private key.
+2. Distribute only the 32-byte public key (64 hexadecimal characters) to Core nodes.
+3. Set `PLUMBER_CLOUD_POLICY_PUBLIC_KEY` to that hex key and `PLUMBER_REQUIRE_SIGNED_POLICIES=true`.
+4. Keep the private key in the publisher's KMS/HSM/secret manager. Never put it in a data-plane deployment or Docker image.
+
+**Publisher integration status:** Core-side Ed25519 verification is implemented, but the Plumber Cloud publisher's signing/key-management workflow is still a roadmap item. Keep strict mode disabled until the actual publisher emits the Ed25519 signature format below and you have installed its matching public key on every node.
+
+The bundle's `signature` field uses this format:
+
+~~~json
+{
+  "version": "policy-v7",
+  "rules": [],
+  "signature": "ed25519:<128 hex characters>"
+}
+~~~
+
+The signed message is domain-separated with `plumber-policy-bundle:v1\0`, followed by the version and canonical rules JSON, each preceded by an unsigned 64-bit big-endian byte length. Canonical rules JSON uses lexicographically sorted object keys and compact UTF-8 JSON. Core verifies the signature before replacing its live rule snapshot.
+
+For rollout compatibility, strict verification is opt-in in this release. With strict mode disabled and no pinned public key, a legacy SHA-256 bundle digest is still accepted as an integrity check only; it does **not** authenticate the publisher. When a pinned public key is configured, a valid Ed25519 signature is required for every bundle. When strict mode is enabled, unsigned or legacy-digest-only bundles are rejected.
+
+## 10. Configuration environment variables
 
 Environment variables override YAML settings:
 
@@ -124,6 +152,8 @@ Environment variables override YAML settings:
 | PLUMBER_CLOUD_URL | Optional Plumber Cloud base URL |
 | PLUMBER_CLOUD_POLL_SECONDS | Policy / telemetry polling interval |
 | PLUMBER_CLOUD_NODE_TOKEN | Per-node Cloud token |
+| PLUMBER_CLOUD_POLICY_PUBLIC_KEY | Pinned Ed25519 public key as 64 hex characters |
+| PLUMBER_REQUIRE_SIGNED_POLICIES | Reject unsigned/legacy bundles unless pinned Ed25519 verification succeeds |
 | PLUMBER_CLOUD_CLIENT_CERT_PEM / PLUMBER_CLOUD_CLIENT_KEY_PEM | mTLS client certificate / key file paths |
 | PLUMBER_CLOUD_CA_PEM | Additional Cloud CA certificate path |
 | PLUMBER_HITL_TTL_SECONDS | Human-approval timeout |

@@ -56,6 +56,10 @@ spec:
               value: production
             - name: PLUMBER_SHARED_STATE_REQUIRED
               value: "{{ .Values.sharedStateRequired }}"
+            - name: PLUMBER_REQUIRE_SIGNED_POLICIES
+              value: "{{ .Values.config.requireSignedPolicies }}"
+            - name: PLUMBER_CLOUD_POLICY_PUBLIC_KEY
+              value: {{ .Values.config.cloudPolicyPublicKey | quote }}
             - name: PLUMBER_REDIS_URL
               valueFrom:
                 secretKeyRef:

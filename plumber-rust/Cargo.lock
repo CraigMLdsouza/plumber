@@ -873,6 +873,7 @@ dependencies = [
  "clap",
  "hex",
  "regex",
+ "ring",
  "reqwest",
  "rustls",
  "serde",

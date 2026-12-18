@@ -23,6 +23,10 @@ properties:
             value: production
           - name: PLUMBER_SHARED_STATE_REQUIRED
             value: "true"
+          - name: PLUMBER_REQUIRE_SIGNED_POLICIES
+            value: "false"
+          - name: PLUMBER_CLOUD_POLICY_PUBLIC_KEY
+            value: ""
           - name: PLUMBER_UPSTREAM_URL
             value: https://generativelanguage.googleapis.com
           - name: PLUMBER_FAIL_CLOSED
