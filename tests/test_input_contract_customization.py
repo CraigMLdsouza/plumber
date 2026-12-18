@@ -13,6 +13,7 @@ from vaiibu.plumber import (
     lint_behavior,
     run_behavior,
 )
+import vaiibu.plumber.runtime as runtime_module
 
 
 def _write_behavior(tmp_path, monkeypatch, name, source):
@@ -159,3 +160,46 @@ def test_linter_rejects_missing_markers_on_required_fields(tmp_path, monkeypatch
 
 def test_bundled_insurance_contract_lints():
     lint_behavior("insurance_claim_triage.v1")
+
+
+
+def test_prompt_fields_limit_model_context_without_skipping_input_validation(
+    tmp_path, monkeypatch
+):
+    name = _write_behavior(
+        tmp_path,
+        monkeypatch,
+        "prompt_allowlist_contract",
+        """
+        name: prompt_allowlist_contract
+        model: {provider: ollama, name: unused-in-mocked-test}
+        input:
+          prompt_fields: [claim_summary]
+          schema:
+            claim_summary: string
+            claimant_identifier: string
+        output:
+          schema:
+            result: string
+        """,
+    )
+    captured = {}
+
+    def fake_call_model(model_cfg, system_prompt, user_prompt):
+        captured["prompt"] = user_prompt
+        return '{"result": "validated"}'
+
+    monkeypatch.setattr(runtime_module, "call_model", fake_call_model)
+    result, trace = run_behavior(
+        name,
+        {
+            "claim_summary": "Windshield damage reported.",
+            "claimant_identifier": "PRIVATE-CLAIMANT-ID",
+        },
+    )
+
+    assert result == {"result": "validated"}
+    assert "Windshield damage reported." in captured["prompt"]
+    assert "claimant_identifier" not in captured["prompt"]
+    assert "PRIVATE-CLAIMANT-ID" not in captured["prompt"]
+    assert trace["input_handling"]["prompt_fields"] == ["claim_summary"]
