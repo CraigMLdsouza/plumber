@@ -2,25 +2,27 @@
 
 Last reviewed: 2026-12-19  
 Repository: `CraigMLdsouza/plumber`  
-Main commit reviewed: `f04e7c2739276d4ded446416c95888ccb28ca043`  
-Release candidate: `release/v0.2.2`
+Main commit reviewed: `98f6c57e576e6b5f0b4310c35d0bd92a98c222b3`  
+Release candidate: `v0.2.2` (version tag and publishing still pending)
 
 This document distinguishes capabilities present in the repository from capabilities that still require integration or operational validation. It is not a claim that every deployment topology has been production-certified.
 
 ## Current verification
 
-The CI run for PR #19 (run 143) and the release-preparation CI run for PR #20 (run 148) both completed successfully before merge. PR #20's run covered all of the following:
+The CI run for PR #19 (run 143), release preparation PR #20 (run 148), and streaming/integration PR #21 (run 156; GitHub Actions run ID `50390619966`) completed successfully before merge. PR #21's run covered:
 
 - Python 3.10, 3.11, 3.12 and 3.13 test jobs; Python 3.12 also built and validated the package distributions.
-- Rust formatting, Clippy, the full test suite, release build, runtime configuration smoke test and policy-publisher CLI smoke test.
-- Production Docker image build and a hardened-container HTTP round-trip through two separately configured upstreams.
-- Helm lint/render, including the route-table configuration, plus deployment-manifest validation.
+- Rust formatting, Clippy, the full test suite, optimized release build, runtime configuration smoke test and policy-publisher CLI smoke test.
+- Production Docker image build and hardened-container round trips through two configured upstreams.
+- A delayed two-event SSE response: the first event reached the caller in 0.043 seconds, before the mock upstream completed its 3-second delay; the second event was also received.
+- Response-size enforcement: a known oversized upstream response returned 413.
+- Helm lint/render, including multi-upstream routing configuration, and deployment-manifest validation.
 
-The code is merged to `main` in commit `f04e7c2739276d4ded446416c95888ccb28ca043`. The published release remains v0.2.1 until the v0.2.2 release candidate is tagged and the publishing workflow completes. The release branch aligns Python, Rust and launcher versions and prepares the release workflow and notes; do not describe v0.2.2 as published until the tag and distribution artifacts are verified.
+The streaming/integration work is merged to `main` in commit `98f6c57e576e6b5f0b4310c35d0bd92a98c222b3`. The published release remains v0.2.1 until the v0.2.2 tag is pushed and its release workflow successfully publishes the GitHub assets, PyPI distributions and GHCR image. Do not describe v0.2.2 as published before verifying those artifacts.
 
 ## Milestone 1 — Production data-plane packaging and deployment
 
-Status: implemented in repository; validate in each target account/cluster before production use.
+Status: implemented and CI-verified; validate in each target account/cluster before production use.
 
 - Standalone Rust Core binary, separate from the Python SDK process.
 - Multi-stage Docker build; non-root runtime user, read-only/hardened Compose deployment, health endpoint and container smoke test.
@@ -29,7 +31,7 @@ Status: implemented in repository; validate in each target account/cluster befor
 - Python SDK can route supported provider traffic to a separately deployed Core using `PLUMBER_CORE_URL`.
 - Core supports an explicit, validated multi-upstream route table with longest-path-prefix matching, optional prefix stripping, and a default fallback; Compose, Helm, ECS, Cloud Run and Azure templates expose the configuration.
 - Upstream response bodies are forwarded incrementally, including SSE/chunked streaming responses, while enforcing the configured response-size ceiling; the CI Docker test verifies time-to-first-event before the upstream stream completes.
-- Copyable integration recipes are published for Python OpenAI/Anthropic SDKs, Node.js OpenAI, generic HTTP clients, and HTTP-based MCP endpoint routing. The follow-on streaming implementation and its CI acceptance check are under review in PR #21.
+- Copyable integration recipes are published for Python OpenAI/Anthropic SDKs, Node.js OpenAI, generic HTTP clients, and HTTP-based MCP endpoint routing. The streaming implementation and its Docker acceptance check are merged and verified in PR #21.
 - Multi-architecture GHCR image workflow targets Linux amd64 and arm64.
 - Python Core launcher and release matrix cover Linux x86_64/aarch64, macOS Intel/Apple Silicon, and Windows x86_64.
 
@@ -37,7 +39,7 @@ Operational validation still required: build/push a versioned image, deploy it i
 
 ## Milestone 2 — Distributed enforcement and identity security
 
-Status: implementation and CI coverage present.
+Status: implementation and CI coverage present; production key-management integrations remain outstanding.
 
 - Redis/Valkey-backed shared rate limits and stateful rule counters.
 - Shared approval metadata and atomic approval decisions across Core replicas.
