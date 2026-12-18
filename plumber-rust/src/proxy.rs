@@ -557,7 +557,7 @@ async fn forward(
     }
     let resp = builder.body(body.to_vec()).send().await;
     match resp {
-        Ok(up) => {
+        Ok(mut up) => {
             let status = up.status();
             // Only count auth/credential failures, not general 4xx/5xx.
             if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
