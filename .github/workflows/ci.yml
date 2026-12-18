@@ -169,6 +169,10 @@ jobs:
           echo "$rendered" | grep -q 'name: PLUMBER_CLOUD_POLICY_PUBLIC_KEYS'
           echo "$rendered" | grep -q 'publisherCi.*2222222222222222222222222222222222222222222222222222222222222222'
           echo "$rendered" | grep -q 'value: "1111111111111111111111111111111111111111111111111111111111111111"'
+          multi_route=$(helm template plumber deploy/kubernetes/helm \
+            --set-json 'config.upstreamRoutes=[{"name":"openai","path_prefix":"/openai","upstream_url":"https://api.openai.com","strip_prefix":true}]')
+          echo "$multi_route" | grep -q 'path_prefix: /openai'
+          echo "$multi_route" | grep -q 'upstream_url: https://api.openai.com'
           if helm template plumber deploy/kubernetes/helm --set config.requireSignedPolicies=true >/dev/null 2>&1; then
             echo "Helm chart accepted strict policy signatures without a trusted key"
             exit 1
