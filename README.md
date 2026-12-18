@@ -184,3 +184,13 @@ Vaiibu uses a native Python namespace so products can be installed and released 
 - `pip install vaiibu` currently installs Plumber. Future products will be added as optional umbrella extras once those product distributions are published.
 
 For a new Vaiibu Python product, create a separate subpackage under `src/vaiibu/<product>/`, omit `src/vaiibu/__init__.py`, and ensure its wheel includes only its own subtree. See the packaging workflow in `docs/python-packaging.md`.
+
+### Publishing the Vaiibu umbrella distribution
+
+Publish Plumber first so the umbrella dependency can resolve. The umbrella
+package has its own version and release tag: update
+`distributions/vaiibu/pyproject.toml`, configure a PyPI Trusted Publisher
+for owner `CraigMLdsouza`, repository `plumber`, workflow
+`publish-vaiibu.yml`, and environment `pypi`, then push a tag such as
+`vaiibu-v0.1.0`. This publishes the metadata-only `vaiibu` distribution;
+it does not create or replace any product code.

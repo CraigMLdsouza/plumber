@@ -19,7 +19,7 @@ classifiers = [
 
 # The umbrella package deliberately installs no shared Python files.
 # Add each product as a dependency or optional extra as its public package ships.
-dependencies = ["vaiibu-plumber>=0.2.0"]
+dependencies = ["vaiibu-plumber>=0.2.0,<0.3.0"]
 
 [project.urls]
 Repository = "https://github.com/CraigMLdsouza/plumber"
