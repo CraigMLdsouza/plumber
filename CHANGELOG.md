@@ -14,6 +14,8 @@ All notable changes to Plumber are recorded here.
 - Signed tenant identity assertions and production-oriented deployment templates for Docker, Kubernetes, ECS/Fargate, Cloud Run, and Azure Container Apps.
 
 ### Improved
+- Stream upstream HTTP response bodies incrementally so SSE and chunked model output reaches callers without waiting for the full response; apply the configured response-size ceiling while streaming.
+- Added integration recipes for Python OpenAI/Anthropic SDKs, Node.js OpenAI, generic HTTP clients, internal APIs, and HTTP-based MCP endpoints.
 - Configured audit files must open successfully before Core accepts traffic; runtime audit serialization and write failures are logged.
 - Response forwarding preserves repeated headers such as `Set-Cookie` and filters hop-by-hop response headers named by `Connection`.
 - Rule path-prefix matching now respects complete path segments.
