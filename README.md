@@ -1,13 +1,15 @@
-# Plumber by Vaiibu
+<p align="center"> <img src="docs/banner.png" alt="Plumber by Vaiibu" width="100%" /> </p>
 
-**Deterministic contracts and runtime governance for AI-powered systems.**
+# Plumber — Deterministic Governance for AI Agent Workflows
 
-Plumber sits between AI models, agents, tools, and the systems that consume their outputs. It validates data at boundaries, enforces operator-defined policies, and makes execution decisions visible without requiring an application to replace its existing model SDK or orchestration layer.
+<p align="left"> <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0--only-blue.svg" alt="License: AGPL-3.0-only" /></a> <a href="https://github.com/CraigMLdsouza/plumber/actions"><img src="https://img.shields.io/github/actions/workflow/status/CraigMLdsouza/plumber/ci.yml?branch=main&label=build" alt="Build Status" /></a> <a href="https://pypi.org/project/vaiibu-plumber/"><img src="https://img.shields.io/pypi/v/vaiibu-plumber?label=pypi&color=84cc16" alt="PyPI Version" /></a> <a href="https://github.com/CraigMLdsouza/plumber/releases"><img src="https://img.shields.io/github/v/release/CraigMLdsouza/plumber?label=core&color=1f2937" alt="Core Release" /></a> <a href="https://pypi.org/project/vaiibu-plumber/"><img src="https://img.shields.io/pypi/pyversions/vaiibu-plumber?label=python" alt="Python Versions" /></a> </p>
+
+> **Deterministic contracts and runtime governance for AI-powered systems.** Plumber sits between AI models, agents, tools, and the systems that consume their outputs—validating data at boundaries, enforcing operator-defined policies, and making execution decisions visible without replacing your existing model SDK or orchestration layer.
 
 Plumber has two cooperating components:
 
-- **Plumber Python SDK** for reusable YAML input contracts, behavior definitions, deterministic validation, optional model execution, and a managed Core launcher.
-- **Plumber Core** for out-of-process Rust HTTP governance, fixed upstream routing, JSON and MCP tool-call policy enforcement, rate limits, stateful caps, human approval gates, and metadata-only audit events.
+* **Plumber Python SDK** for reusable YAML input contracts, behavior definitions, deterministic validation, optional model execution, and a managed Core launcher.
+* **Plumber Core** for out-of-process Rust HTTP governance, fixed upstream routing, JSON and MCP tool-call policy enforcement, rate limits, stateful caps, human approval gates, and metadata-only audit events.
 
 The design principle is simple: treat model output and tool invocations as untrusted until they satisfy the contracts and policies defined by the system owner.
 
@@ -39,7 +41,7 @@ The latest published release and the current unreleased work are distinguished i
 ## Documentation
 
 | Guide | What it covers |
-|---|---|
+| --- | --- |
 | [Documentation index](docs/README.md) | Product documentation map and developer paths |
 | [Contract authoring](docs/CONTRACTS.md) | Input schemas, aliases, coercion, cross-field rules, behaviors, output policies, and validation |
 | [Behavior authoring](docs/BEHAVIORS.md) | Provider configuration, output validation, normalization, defaults, deterministic paths, retries |
@@ -59,35 +61,33 @@ The latest published release and the current unreleased work are distinguished i
 
 ## Product model
 
-```text
-Application / Agent
-       |
-       |  Python SDK or existing HTTP client
-       v
-Plumber contract and policy boundary
-       |
-       +---- Python behavior runtime
-       |       - reusable input contracts
-       |       - deterministic field and cross-field validation
-       |       - model execution (configured providers)
-       |       - output schema and policy validation
-       |
-       +---- Plumber Core (separate Rust process)
-               - fixed upstream route table
-               - HTTP JSON body policies
-               - MCP JSON-RPC tools/call policies
-               - limits and approval gates
-               - metadata-only audit events
-       |
-       v
-Model API / MCP HTTP server / Internal API
+```mermaid
+flowchart TD
+    App["<b>Application / Agent</b><br/>Python SDK or existing HTTP client"]
+
+    subgraph Boundary["Plumber contract & policy boundary"]
+        direction LR
+        subgraph Py["Python behavior runtime"]
+            P1["Reusable input contracts<br/>Deterministic & cross-field checks<br/>Model execution<br/>Output schema & policy validation"]
+        end
+        subgraph Core["Plumber Core (Rust proxy)"]
+            C1["Fixed upstream route table<br/>HTTP JSON body policies<br/>MCP tools/call policies<br/>Limits, approvals & audit events"]
+        end
+    end
+
+    Up["<b>Upstream Targets</b><br/>Model API · MCP HTTP Server · Internal API"]
+
+    App --> Py
+    App --> Core
+    Py --> Up
+    Core --> Up
 ```
 
 The Python SDK and Core solve related but distinct problems:
 
-- Use the **Python behavior runtime** when Plumber should own the behavior definition, model call, and structured output validation.
-- Use **Core as a proxy** when an application already owns its model or tool orchestration and only needs a governance boundary around existing HTTP traffic.
-- Use both when a system has Python behaviors and other HTTP/MCP traffic that must share a policy boundary.
+* Use the **Python behavior runtime** when Plumber should own the behavior definition, model call, and structured output validation.
+* Use **Core as a proxy** when an application already owns its model or tool orchestration and only needs a governance boundary around existing HTTP traffic.
+* Use both when a system has Python behaviors and other HTTP/MCP traffic that must share a policy boundary.
 
 Core does not require an application to adopt a Plumber-specific provider SDK. Standard HTTP clients can change their base URL to a private Core route.
 
@@ -154,11 +154,11 @@ plumber lint summarize_order.v1
 plumber simulate summarize_order.v1
 ```
 
-Contracts support strict field declarations, aliases, supported scalar/array types, opt-in coercion, normalisation, explicit missing-value treatment, extra-field reject/ignore policies, prompt-field allow-lists, and deterministic rules such as `sum_equals`, `ratio_equals`, `date_order`, `compare`, `required_if`, and `forbidden_if`.
+Contracts support strict field declarations, aliases, supported scalar/array types, opt-in coercion, normalization, explicit missing-value treatment, extra-field reject/ignore policies, prompt-field allow-lists, and deterministic rules such as `sum_equals`, `ratio_equals`, `date_order`, `compare`, `required_if`, and `forbidden_if`.
 
 Behaviors can enforce output schemas, array/boolean consistency, evidence references, conditional evidence requirements, and prohibited output terms. Evidence references are provenance pointers, not proof that a model's interpretation is correct.
 
-Read the [full contract authoring guide](docs/CONTRACTS.md) and start from [the reusable contract example](examples/contracts/starter.v1.yaml).
+Read the [full contract authoring guide](docs/CONTRACTS.md) and [behavior authoring guide](docs/BEHAVIORS.md), or start from [the reusable contract example](examples/contracts/starter.v1.yaml).
 
 ### Optional model providers
 
@@ -244,48 +244,48 @@ See the [Core policy guide](docs/CORE_POLICY.md), [integration guide](docs/INTEG
 
 ### Python contracts and runtime
 
-- Reusable versioned input contracts shared across behaviors.
-- Canonical field names, aliases, explicit optionality, missing-value handling, normalisation, and opt-in coercion.
-- Cross-field checks for sums, ratios, date order, comparisons, and conditional field presence.
-- Model prompt allow-lists for data minimisation.
-- Output schema validation, deterministic consistency rules, evidence reference checks, conditional evidence requirements, and prohibited output terms.
-- Trace metadata and failure diagnostics designed to avoid retaining raw model output by default.
+* Reusable versioned input contracts shared across behaviors.
+* Canonical field names, aliases, explicit optionality, missing-value handling, normalization, and opt-in coercion.
+* Cross-field checks for sums, ratios, date order, comparisons, and conditional field presence.
+* Model prompt allow-lists for data minimization.
+* Output schema validation, deterministic consistency rules, evidence reference checks, conditional evidence requirements, and prohibited output terms.
+* Trace metadata and failure diagnostics designed to avoid retaining raw model output by default.
 
 ### Core proxy and governance
 
-- Separate Rust process for fault isolation from the Python application.
-- Static multi-upstream routing with longest-prefix matching and optional prefix stripping.
-- JSON body schema validation and MCP tool-call argument validation.
-- Fail-closed or fail-open allow rules, explicit block rules, and human approval gates.
-- Per-tenant global rate limits and per-rule stateful caps.
-- Redis/Valkey shared state for distributed counters, approvals, and signed-tenant nonce replay protection.
-- Optional Ed25519-signed tenant assertions at trusted ingress.
-- Offline Ed25519 policy signing and Core-side public-key verification.
-- Health and readiness endpoints, Prometheus metrics, and metadata-only JSONL audit records.
-- Incremental upstream response forwarding, including SSE/chunked responses.
+* Separate Rust process for fault isolation from the Python application.
+* Static multi-upstream routing with longest-prefix matching and optional prefix stripping.
+* JSON body schema validation and MCP tool-call argument validation.
+* Fail-closed or fail-open allow rules, explicit block rules, and human approval gates.
+* Per-tenant global rate limits and per-rule stateful caps.
+* Redis/Valkey shared state for distributed counters, approvals, and signed-tenant nonce replay protection.
+* Optional Ed25519-signed tenant assertions at trusted ingress.
+* Offline Ed25519 policy signing and Core-side public-key verification.
+* Health and readiness endpoints, Prometheus metrics, and metadata-only JSONL audit records.
+* Incremental upstream response forwarding, including SSE/chunked responses.
 
 ## Operational boundaries
 
 Plumber is designed to make policies explicit, not to imply that a deployment is automatically production-certified.
 
-- Core buffers incoming request bodies for policy/schema evaluation. It is not a streaming-upload proxy.
-- Upstream responses are streamed subject to `max_body_bytes`. An unknown-length response that crosses the ceiling after streaming starts is terminated.
-- Core's upstream HTTP client currently uses a fixed 30-second timeout.
-- `require-approval` pauses the original request. It is not an asynchronous job queue. A Core restart interrupts in-flight requests and Core does not automatically replay them.
-- Redis/Valkey shared state currently expects a compatible standalone primary endpoint; Redis Cluster/Sentinel discovery is not implemented.
-- Local audit JSONL files and in-memory buffers are node-local and are not a tamper-evident compliance ledger.
-- The offline `plumber-policy` binary supports signing and verification, but hosted Cloud policy publishing is not yet integrated with the signing workflow.
-- HTTP-based MCP traffic is supported when the client/server use a compatible HTTP transport. Core does not wrap stdio MCP servers.
+* Core buffers incoming request bodies for policy/schema evaluation. It is not a streaming-upload proxy.
+* Upstream responses are streamed subject to `max_body_bytes`. An unknown-length response that crosses the ceiling after streaming starts is terminated.
+* Core's upstream HTTP client currently uses a fixed 30-second timeout.
+* `require-approval` pauses the original request. It is not an asynchronous job queue. A Core restart interrupts in-flight requests and Core does not automatically replay them.
+* Redis/Valkey shared state currently expects a compatible standalone primary endpoint; Redis Cluster/Sentinel discovery is not implemented.
+* Local audit JSONL files and in-memory buffers are node-local and are not a tamper-evident compliance ledger.
+* The offline `plumber-policy` binary supports signing and verification, but hosted Cloud policy publishing is not yet integrated with the signing workflow.
+* HTTP-based MCP traffic is supported when the client/server use a compatible HTTP transport. Core does not wrap stdio MCP servers.
 
 For the current implementation status, environment-level acceptance gates, and known limitations, read [Production readiness](docs/PRODUCTION_READINESS.md).
 
 ## Examples
 
-- [Reusable order contract](examples/contracts/starter.v1.yaml)
-- [Health-insurance claims review workflow](examples/health_insurance_claims/README.md)
-- [Ollama claims behavior](examples/health_insurance_claims/behaviors/health_claim_review.v1.yaml)
-- [Integration recipes](docs/INTEGRATIONS.md)
-- [Deployment templates](deploy/)
+* [Reusable order contract](examples/contracts/starter.v1.yaml)
+* [Health-insurance claims review workflow](examples/health_insurance_claims/README.md)
+* [Ollama claims behavior](examples/health_insurance_claims/behaviors/health_claim_review.v1.yaml)
+* [Integration recipes](docs/INTEGRATIONS.md)
+* [Deployment templates](deploy/)
 
 The claims example is human-review triage only. It must not make claim adjudication, coverage, medical, legal, settlement, or fraud decisions.
 
