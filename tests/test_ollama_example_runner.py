@@ -223,3 +223,54 @@ def test_bare_environment_ollama_host_is_normalized_to_http():
     )
     assert values["ollama_url"] == "http://127.0.0.1:11434"
     assert sources["ollama_url"] == "environment"
+
+
+
+def test_csv_header_preflight_rejects_missing_required_columns_before_inference(tmp_path):
+    contract = {
+        "input": {
+            "extra_fields": "reject",
+            "schema": {
+                "claim_id": {"type": "string"},
+                "status": {"type": "string"},
+                "optional_note": {"type": "string", "optional": True},
+            },
+        }
+    }
+    csv_path = tmp_path / "missing.csv"
+    csv_path.write_text("claim_id,optional_note\\nC-1,hello\\n", encoding="utf-8")
+
+    with pytest.raises(RUNNER.AgentError, match="status"):
+        RUNNER.validate_csv_header(csv_path, contract)
+
+
+def test_csv_header_preflight_accepts_alias_and_rejects_duplicate_columns(tmp_path):
+    contract = {
+        "input": {
+            "extra_fields": "reject",
+            "schema": {
+                "claim_id": {"type": "string", "aliases": ["legacy_id"]},
+                "status": {"type": "string"},
+            },
+        }
+    }
+    alias_csv = tmp_path / "alias.csv"
+    alias_csv.write_text("legacy_id,status\\nC-1,open\\n", encoding="utf-8")
+    assert RUNNER.validate_csv_header(alias_csv, contract) == ["legacy_id", "status"]
+
+    duplicate_csv = tmp_path / "duplicate.csv"
+    duplicate_csv.write_text("claim_id,status,status\\nC-1,open,closed\\n", encoding="utf-8")
+    with pytest.raises(RUNNER.AgentError, match="duplicate"):
+        RUNNER.validate_csv_header(duplicate_csv, contract)
+
+
+def test_csv_header_preflight_ignores_extra_columns_only_when_contract_allows_it(tmp_path):
+    contract = {
+        "input": {
+            "extra_fields": "ignore",
+            "schema": {"claim_id": {"type": "string"}},
+        }
+    }
+    csv_path = tmp_path / "extra.csv"
+    csv_path.write_text("claim_id,export_note\\nC-1,ignored\\n", encoding="utf-8")
+    assert RUNNER.validate_csv_header(csv_path, contract) == ["claim_id", "export_note"]

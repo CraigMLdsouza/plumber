@@ -39,7 +39,7 @@ instructions: |
      period or incomplete documents). Never invent a threshold for numeric fields.
      Do not turn a routine status check into a finding merely because a field exists.
   5. ACTION: describe a neutral, concrete verification step for a human reviewer.
-  6. PRIORITISE: assign priority only after considering the combined evidence.
+  5. PRIORITISE: assign priority only after considering the combined evidence.
 
   FAIRNESS AND SCOPE
   Do not use demographic or sensitive personal characteristics to recommend,

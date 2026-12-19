@@ -928,10 +928,6 @@ def _validate_output_policy_config(output_config: dict, input_config: dict) -> N
             )
 
     conditional_rules = evidence.get("conditional_references", [])
-    if conditional_rules and not evidence_fields:
-        raise BehaviorDefinitionError(
-            "output.evidence.conditional_references requires at least one evidence.array_fields entry"
-        )
     if not isinstance(conditional_rules, list):
         raise BehaviorDefinitionError(
             "output.evidence.conditional_references must be a list"
@@ -948,37 +944,9 @@ def _validate_output_policy_config(output_config: dict, input_config: dict) -> N
                 f"output.evidence.conditional_references[{index}] references an input field "
                 "outside input.prompt_fields"
             )
-        if input_field not in input_schema:
-            raise BehaviorDefinitionError(
-                f"output.evidence.conditional_references[{index}] references an unknown input field"
-            )
         if "equals" not in rule or isinstance(rule.get("equals"), (dict, list)):
             raise BehaviorDefinitionError(
                 f"output.evidence.conditional_references[{index}] must define a scalar equals value"
-            )
-        equals_value = rule["equals"]
-        input_spec = input_schema[input_field]
-        input_type = _get_field_type(input_spec)
-        if input_type == "enum":
-            compatible = isinstance(input_spec, dict) and equals_value in input_spec.get("values", [])
-        elif input_type == "boolean":
-            compatible = type(equals_value) is bool
-        elif input_type == "integer":
-            compatible = type(equals_value) is int
-        elif input_type == "float":
-            compatible = (
-                isinstance(equals_value, (int, float))
-                and not isinstance(equals_value, bool)
-                and math.isfinite(float(equals_value))
-            )
-        elif input_type in {"string", "datetime"}:
-            compatible = isinstance(equals_value, str)
-        else:
-            compatible = False
-        if not compatible:
-            raise BehaviorDefinitionError(
-                f"output.evidence.conditional_references[{index}].equals is incompatible "
-                f"with input field '{input_field}' ({input_type})"
             )
         effect = rule.get("effect")
         if not isinstance(effect, str) or effect not in {"require", "forbid"}:

@@ -71,7 +71,7 @@ class MockOllamaServer:
                     self.send_response(scripted.get("status", 200))
                     self.send_header("Content-Type", "application/x-ndjson")
                     self.end_headers()
-                    self.wfile.write(b'{"status":"success"}\n')
+                    self.wfile.write(b'{"status":"success"}\\n')
                     return
                 self._send(scripted.get("status", 200), scripted.get("body", {}))
 

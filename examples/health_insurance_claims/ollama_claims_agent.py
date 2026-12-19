@@ -382,6 +382,56 @@ def resolve_effective_options(args: argparse.Namespace, behavior_data: dict, env
     return values, sources
 
 
+def validate_csv_header(csv_path: Path, contract_data: dict) -> list[str]:
+    """Preflight CSV headers before any Ollama chat request is made."""
+    with csv_path.open("r", encoding="utf-8-sig", newline="") as stream:
+        reader = csv.reader(stream)
+        try:
+            headers = next(reader)
+        except StopIteration as exc:
+            raise AgentError("CSV is empty and has no header.") from exc
+
+    if not headers or all(not str(value).strip() for value in headers):
+        raise AgentError("CSV has no usable header.")
+    trimmed = [str(value).strip() for value in headers]
+    duplicates = sorted({name for name in trimmed if trimmed.count(name) > 1})
+    if duplicates:
+        raise AgentError(f"CSV contains duplicate header(s): {duplicates}")
+
+    input_config = contract_data.get("input", {})
+    schema = input_config.get("schema", {})
+    canonical = set(schema)
+    alias_to_field = {
+        alias: field
+        for field, spec in schema.items()
+        if isinstance(spec, dict)
+        for alias in spec.get("aliases", [])
+    }
+    ignored = set(input_config.get("ignore_fields", []))
+    allowed_headers = canonical | set(alias_to_field) | ignored
+    provided = set(trimmed)
+
+    missing = []
+    for field, spec in schema.items():
+        if isinstance(spec, dict) and spec.get("optional", False):
+            continue
+        aliases = spec.get("aliases", []) if isinstance(spec, dict) else []
+        if field not in provided and not any(alias in provided for alias in aliases):
+            missing.append(field)
+    if missing:
+        raise AgentError(
+            "CSV is missing required contract column(s): " + ", ".join(sorted(missing))
+        )
+
+    extras = sorted(provided - allowed_headers)
+    if extras and input_config.get("extra_fields", "reject") != "ignore":
+        raise AgentError(
+            "CSV contains unknown column(s) not declared by the input contract: "
+            + ", ".join(extras)
+        )
+    return trimmed
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("csv_path", type=Path, help="CSV containing the full claims schema.")
@@ -416,6 +466,12 @@ def main() -> int:
     report_path = (original_cwd / args.report).resolve() if not args.report.is_absolute() else args.report.resolve()
     if not source_csv.is_file():
         parser.error(f"CSV not found: {source_csv}")
+    contract_source = EXAMPLE_DIR / "contracts" / f"{CONTRACT}.yaml"
+    contract_data_preflight = yaml.safe_load(contract_source.read_text(encoding="utf-8"))
+    try:
+        validate_csv_header(source_csv, contract_data_preflight)
+    except AgentError as exc:
+        parser.error(str(exc))
     if source_csv in {output_path, report_path}:
         parser.error("Output files cannot overwrite the input CSV.")
     if output_path == report_path:
