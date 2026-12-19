@@ -168,6 +168,35 @@ def load_done(path: Path, model: str, behavior_fingerprint: str) -> dict[int, st
     return completed
 
 
+def ensure_output_compatible(path: Path, model: str, behavior_fingerprint: str) -> None:
+    """Prevent old runs from another model/behavior being mixed into one JSONL file."""
+    if not path.exists():
+        return
+    conflicts = []
+    with path.open("r", encoding="utf-8") as stream:
+        for line_number, line in enumerate(stream, start=1):
+            try:
+                item = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if item.get("status") != "completed":
+                continue
+            if (
+                item.get("model") != model
+                or item.get("behavior_fingerprint") != behavior_fingerprint
+            ):
+                conflicts.append(line_number)
+                if len(conflicts) >= 5:
+                    break
+    if conflicts:
+        raise AgentError(
+            "The output file already contains completed rows from a different model "
+            "or behavior version (or from the older standalone runner). Choose a new "
+            "--output/--report path for this experiment, or use --no-resume with a "
+            "dedicated output file."
+        )
+
+
 def append_jsonl(path: Path, item: dict) -> None:
     with path.open("a", encoding="utf-8") as stream:
         stream.write(json.dumps(item, ensure_ascii=False) + "\n")
@@ -287,11 +316,23 @@ def main() -> int:
             with redirect_stdout(StringIO()):
                 lint_behavior(BEHAVIOR)
 
+            ensure_output_compatible(output_path, args.model, behavior_fingerprint)
             completed_rows = {} if args.no_resume else load_done(
                 output_path, args.model, behavior_fingerprint
             )
             print(f"[plumber] v{__version__} | behavior {BEHAVIOR} | contract {CONTRACT}")
             print(f"[ollama] {args.model} at {args.ollama_url}")
+            contract_data = yaml.safe_load(
+                (EXAMPLE_DIR / "contracts" / f"{CONTRACT}.yaml").read_text(encoding="utf-8")
+            )
+            input_definition = contract_data.get("input", {})
+            prompt_allowlist = input_definition.get("prompt_fields", [])
+            all_input_fields = set(input_definition.get("schema", {}))
+            excluded_prompt_fields = sorted(all_input_fields - set(prompt_allowlist))
+            print(
+                f"[privacy] {len(prompt_allowlist)} prompt fields allowed; "
+                f"{len(excluded_prompt_fields)} input fields excluded."
+            )
             print("[agent] Plumber validates the complete record; only contract.prompt_fields reach Ollama.")
             print("[agent] Retry covers JSON, schema, consistency, and evidence-policy failures.")
             print("[agent] Ctrl+C is safe; completed rows are resumed only for this model and behavior.")
@@ -402,6 +443,12 @@ def main() -> int:
         "elapsed_seconds": round(elapsed, 2),
         "reviews_per_second": round(counts["reviewed"] / elapsed, 5) if elapsed else None,
         "results_file": str(output_path),
+        "prompt_scope": {
+            "allowed_fields": prompt_allowlist,
+            "allowed_field_count": len(prompt_allowlist),
+            "excluded_fields": excluded_prompt_fields,
+            "excluded_field_count": len(excluded_prompt_fields),
+        },
         "privacy": (
             "Only contract.prompt_fields are sent to the configured remote Ollama endpoint."
             if not is_local else
