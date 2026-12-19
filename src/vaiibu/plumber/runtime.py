@@ -1688,9 +1688,14 @@ def call_ollama(model_cfg: dict, system_prompt: str, user_prompt: str) -> str:
             raw_content if isinstance(raw_content, str) else ""
         )
         separate_thinking = message.get("thinking")
+        separate_thinking_text = (
+            separate_thinking.strip()
+            if isinstance(separate_thinking, str) and separate_thinking.strip()
+            else ""
+        )
         thinking_parts = []
-        if isinstance(separate_thinking, str) and separate_thinking.strip():
-            thinking_parts.append(separate_thinking.strip())
+        if separate_thinking_text:
+            thinking_parts.append(separate_thinking_text)
         if inline_thinking:
             thinking_parts.append(inline_thinking)
         thinking = "\n\n".join(thinking_parts)
@@ -1706,8 +1711,8 @@ def call_ollama(model_cfg: dict, system_prompt: str, user_prompt: str) -> str:
             "thinking_present": bool(thinking),
             "thinking_chars": len(thinking),
             "thinking_source": (
-                "separate_and_inline" if separate_thinking and inline_thinking
-                else "separate" if separate_thinking
+                "separate_and_inline" if separate_thinking_text and inline_thinking
+                else "separate" if separate_thinking_text
                 else "inline" if inline_thinking
                 else "none"
             ),
@@ -1739,7 +1744,19 @@ def call_ollama(model_cfg: dict, system_prompt: str, user_prompt: str) -> str:
                 f"thinking_present={response_metadata['thinking_present']}). "
                 "Reasoning text is retained separately and is never parsed as output."
             )
-        response_text = extract_first_json_object(content)
+        try:
+            response_text = extract_first_json_object(content)
+        except ModelExecutionError as exc:
+            if response_metadata["done_reason"] == "length":
+                raise ModelExecutionError(
+                    "Ollama generation budget exhausted before producing a complete JSON response "
+                    f"(done_reason=length, eval_count={response_metadata['eval_count']}, "
+                    f"prompt_eval_count={response_metadata['prompt_eval_count']}, "
+                    f"partial_content_chars={len(content)}). Increase model.options.num_predict "
+                    "and ensure model.options.num_ctx can accommodate the prompt, reasoning, "
+                    "and final answer."
+                ) from exc
+            raise
     except urllib.error.HTTPError as exc:
         detail = exc.read(2000).decode("utf-8", "replace")
         raise ModelExecutionError(
