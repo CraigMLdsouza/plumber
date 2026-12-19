@@ -231,18 +231,26 @@ def summarize_results(path: Path, behavior_fingerprint: str) -> dict[str, Any]:
     priorities = Counter()
     latencies: list[float] = []
     errors: list[dict] = []
-    latest: dict[int, dict] = {}
+    latest: dict[tuple[str, int], dict] = {}
     if path.exists():
         with path.open("r", encoding="utf-8") as stream:
-            for line in stream:
+            for line_number, line in enumerate(stream, start=1):
                 try:
                     item = json.loads(line)
-                    if item.get("behavior_fingerprint") == behavior_fingerprint:
-                        latest[int(item["row_number"])] = item
-                except (ValueError, KeyError, TypeError, json.JSONDecodeError):
+                    if item.get("behavior_fingerprint") != behavior_fingerprint:
+                        continue
+                    if item.get("row_number") is None:
+                        # Older result fixtures predate row_number; count each
+                        # legacy line independently rather than dropping it.
+                        key = ("legacy_line", line_number)
+                    else:
+                        key = ("row", int(item["row_number"]))
+                    latest[key] = item
+                except (ValueError, TypeError, json.JSONDecodeError):
                     continue
 
-    for row_number, item in latest.items():
+    for row_key, item in latest.items():
+        row_number = item.get("row_number", row_key[1])
         status = item.get("status")
         if status == "completed":
             counts["completed"] += 1
