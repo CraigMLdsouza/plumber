@@ -2326,13 +2326,11 @@ def apply_validation_rules(data: dict, rules: dict, output_schema: dict) -> None
                         )
                     elif not compiled.fullmatch(val):
                         violations.append(
-                            f"Field '{field}' value {repr(val)} "
-                            f"does not match pattern '{pattern}'"
+                            f"Field '{field}' does not match the configured pattern"
                         )
                 elif not compiled.fullmatch(val):
                     violations.append(
-                        f"Field '{field}' value {repr(val)} "
-                        f"does not match pattern '{pattern}'"
+                        f"Field '{field}' does not match the configured pattern"
                     )
 
     # min_items — for array fields (Change 4)
@@ -2366,7 +2364,7 @@ def apply_validation_rules(data: dict, rules: dict, output_schema: dict) -> None
             val = data.get(field)
             if val is not None and val in forbidden:
                 violations.append(
-                    f"Field '{field}' has forbidden value {repr(val)}"
+                    f"Field '{field}' matches a value in the configured forbidden_values list"
                 )
 
     if violations:
