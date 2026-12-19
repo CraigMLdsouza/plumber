@@ -274,3 +274,27 @@ def test_csv_header_preflight_ignores_extra_columns_only_when_contract_allows_it
     csv_path = tmp_path / "extra.csv"
     csv_path.write_text("claim_id,export_note\\nC-1,ignored\\n", encoding="utf-8")
     assert RUNNER.validate_csv_header(csv_path, contract) == ["claim_id", "export_note"]
+
+
+
+def test_append_jsonl_repairs_a_torn_final_record(tmp_path):
+    output = tmp_path / "results.jsonl"
+    output.write_bytes(b'{"row_number": 2, "status": "completed"')
+    RUNNER.append_jsonl(output, {"row_number": 3, "status": "completed"})
+
+    lines = output.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 2
+    assert json.loads(lines[1]) == {"row_number": 3, "status": "completed"}
+
+
+def test_output_path_guard_rejects_parent_traversal_and_symlink_components(tmp_path):
+    assert RUNNER.path_contains_symlink_or_traversal(tmp_path / ".." / "outside.jsonl")
+
+    target = tmp_path / "target"
+    target.mkdir()
+    link = tmp_path / "linked"
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("Symlink creation is unavailable on this platform")
+    assert RUNNER.path_contains_symlink_or_traversal(link / "results.jsonl")

@@ -577,3 +577,26 @@ def test_ollama_length_finish_reason_is_rejected_even_when_content_looks_complet
                 "system",
                 "user",
             )
+
+
+
+def test_prohibited_terms_policy_rejects_outcome_and_fraud_language():
+    config = {
+        **OUTPUT_CONFIG,
+        "prohibited_terms": ["approve", "rejected", "fraud"],
+    }
+    _validate_output_policy_config(config, INPUT_CONFIG)
+
+    bad = result(["[document_status] This claim is not fraudulent."], True)
+    with pytest.raises(ValidationRuleError, match="prohibited output language"):
+        validate_output_policies(bad, config, INPUT, INPUT_CONFIG)
+
+
+def test_prohibited_terms_configuration_rejects_duplicates_and_empty_terms():
+    invalid = {**OUTPUT_CONFIG, "prohibited_terms": ["fraud", "Fraud"]}
+    with pytest.raises(BehaviorDefinitionError, match="duplicates"):
+        _validate_output_policy_config(invalid, INPUT_CONFIG)
+
+    invalid = {**OUTPUT_CONFIG, "prohibited_terms": ["  "]}
+    with pytest.raises(BehaviorDefinitionError, match="non-empty strings"):
+        _validate_output_policy_config(invalid, INPUT_CONFIG)

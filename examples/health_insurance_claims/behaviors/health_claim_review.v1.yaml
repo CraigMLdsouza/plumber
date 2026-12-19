@@ -74,6 +74,15 @@ instructions: |
   The model's response is advisory triage only. Never make an insurance outcome decision.
 
 output:
+  prohibited_terms:
+    - approve
+    - approved
+    - reject
+    - rejected
+    - deny
+    - denied
+    - fraud
+    - fraudulent
   schema:
     review_priority:
       type: enum

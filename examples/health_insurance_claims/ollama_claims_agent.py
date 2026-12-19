@@ -288,6 +288,16 @@ def summarize_results(path: Path, behavior_fingerprint: str) -> dict[str, Any]:
     }
 
 def append_jsonl(path: Path, item: dict) -> None:
+    # A process can die after writing part of the final JSONL record. Add a
+    # separator before the next append so the next durable record is recoverable.
+    if path.exists() and path.stat().st_size:
+        with path.open("rb") as existing:
+            existing.seek(-1, os.SEEK_END)
+            if existing.read(1) != b"\n":
+                with path.open("ab") as repair:
+                    repair.write(b"\n")
+                    repair.flush()
+                    os.fsync(repair.fileno())
     with path.open("a", encoding="utf-8") as stream:
         stream.write(json.dumps(item, ensure_ascii=False) + "\n")
         stream.flush()
@@ -380,6 +390,19 @@ def resolve_effective_options(args: argparse.Namespace, behavior_data: dict, env
     if isinstance(values.get("ollama_url"), str) and "://" not in values["ollama_url"]:
         values["ollama_url"] = "http://" + values["ollama_url"]
     return values, sources
+
+
+def path_contains_symlink_or_traversal(path: Path) -> bool:
+    """Reject parent traversal and any symlink component in an output path."""
+    if ".." in path.parts:
+        return True
+    current = Path(path.anchor) if path.is_absolute() else Path.cwd()
+    parts = path.parts[1:] if path.is_absolute() else path.parts
+    for part in parts:
+        current = current / part
+        if current.is_symlink():
+            return True
+    return False
 
 
 def validate_csv_header(csv_path: Path, contract_data: dict) -> list[str]:
@@ -478,8 +501,11 @@ def main() -> int:
         parser.error("--output and --report must be different files.")
     raw_output = args.output if args.output.is_absolute() else original_cwd / args.output
     raw_report = args.report if args.report.is_absolute() else original_cwd / args.report
-    if raw_output.is_symlink() or raw_report.is_symlink():
-        parser.error("Output and report paths must not be symlinks.")
+    if (
+        path_contains_symlink_or_traversal(raw_output)
+        or path_contains_symlink_or_traversal(raw_report)
+    ):
+        parser.error("Output and report paths must not traverse parent directories or symlinks.")
     if args.limit < 0 or args.pause < 0 or args.num_ctx < 512 or args.num_predict < 32:
         parser.error("--limit/--pause must be >= 0; --num-ctx >= 512; --num-predict >= 32.")
     if args.num_gpu is not None and args.num_gpu < 0:

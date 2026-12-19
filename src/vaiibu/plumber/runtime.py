@@ -848,6 +848,14 @@ def _validate_output_policy_config(output_config: dict, input_config: dict) -> N
     output_schema = output_config.get("schema", {})
     input_schema = input_config.get("schema", {})
 
+    prohibited_terms = output_config.get("prohibited_terms", [])
+    if not isinstance(prohibited_terms, list) or any(
+        not isinstance(term, str) or not term.strip() for term in prohibited_terms
+    ):
+        raise BehaviorDefinitionError("output.prohibited_terms must be a list of non-empty strings")
+    if len({term.casefold() for term in prohibited_terms}) != len(prohibited_terms):
+        raise BehaviorDefinitionError("output.prohibited_terms cannot contain duplicates")
+
     consistency = output_config.get("consistency", {})
     if not isinstance(consistency, dict):
         raise BehaviorDefinitionError("output.consistency must be a mapping")
@@ -1051,6 +1059,24 @@ def validate_output_policies(
                     f"evidence reference to '{input_field}' is forbidden when its input value "
                     f"equals {rule['equals']!r}"
                 )
+
+    prohibited_terms = output_config.get("prohibited_terms", [])
+    if prohibited_terms:
+        for field, value in data.items():
+            values = value if isinstance(value, list) else [value]
+            for item in values:
+                if not isinstance(item, str):
+                    continue
+                for term in prohibited_terms:
+                    pattern = re.compile(
+                        rf"(?<![A-Za-z0-9_]){re.escape(term)}(?![A-Za-z0-9_])",
+                        re.IGNORECASE,
+                    )
+                    if pattern.search(item):
+                        violations.append(
+                            f"'{field}' contains prohibited output language configured by output.prohibited_terms"
+                        )
+                        break
 
     if violations:
         raise ValidationRuleError(
