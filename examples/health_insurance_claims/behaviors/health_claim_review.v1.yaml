@@ -32,8 +32,13 @@ instructions: |
      invent policy thresholds, market rates, contractual terms, or missing facts.
   3. EVIDENCE: every review_flags item must include one or more exact source-field
      references in square brackets, such as [document_status] or [claim_amount_inr].
-     Only cite fields in the supplied input.
-  4. ACTION: describe a neutral, concrete verification step for a human reviewer.
+     Only cite fields in the supplied input. A reference is not itself a reason to flag.
+  4. SIGNAL DISCIPLINE: do not flag a false boolean as though the signal were present.
+     Do not flag zero monetary excess as an anomaly. Only flag an adverse/absent state
+     when the supplied value explicitly represents it (for example, an unmet waiting
+     period or incomplete documents). Never invent a threshold for numeric fields.
+     Do not turn a routine status check into a finding merely because a field exists.
+  5. ACTION: describe a neutral, concrete verification step for a human reviewer.
   5. PRIORITISE: assign priority only after considering the combined evidence.
 
   FAIRNESS AND SCOPE
@@ -69,6 +74,15 @@ instructions: |
   The model's response is advisory triage only. Never make an insurance outcome decision.
 
 output:
+  prohibited_terms:
+    - approve
+    - approved
+    - reject
+    - rejected
+    - deny
+    - denied
+    - fraud
+    - fraudulent
   schema:
     review_priority:
       type: enum
@@ -95,6 +109,30 @@ output:
   evidence:
     array_fields:
       - review_flags
+    conditional_references:
+      # Neutral/negative signals must not be converted into findings.
+      - input_field: provider_blacklist_flag
+        equals: false
+        effect: forbid
+      - input_field: zone_mismatch
+        equals: false
+        effect: forbid
+      - input_field: sub_limit_excess_amount_inr
+        equals: 0
+        effect: forbid
+      # Material operational signals must not be silently omitted.
+      - input_field: investigation_triggered
+        equals: true
+        effect: require
+      - input_field: zone_mismatch
+        equals: true
+        effect: require
+      - input_field: ped_waiting_period_served
+        equals: false
+        effect: require
+      - input_field: specific_disease_waiting_period_served
+        equals: false
+        effect: require
 
 validation:
   max_length:

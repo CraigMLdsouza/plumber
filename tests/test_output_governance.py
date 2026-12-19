@@ -466,3 +466,138 @@ def test_ollama_classifies_truncated_json_as_budget_exhaustion():
                 "system",
                 "user",
             )
+
+
+
+def test_POL_06_conditional_evidence_forbids_false_signals_and_requires_true_signals():
+    config = {
+        **OUTPUT_CONFIG,
+        "evidence": {
+            "array_fields": ["review_flags"],
+            "conditional_references": [
+                {"input_field": "provider_blacklist_flag", "equals": False, "effect": "forbid"},
+                {"input_field": "investigation_triggered", "equals": True, "effect": "require"},
+            ],
+        },
+    }
+    input_config = {
+        "schema": {
+            **INPUT_CONFIG["schema"],
+            "provider_blacklist_flag": "boolean",
+            "investigation_triggered": "boolean",
+        },
+        "prompt_fields": [
+            *INPUT_CONFIG["prompt_fields"],
+            "provider_blacklist_flag",
+            "investigation_triggered",
+        ],
+    }
+    _validate_output_policy_config(config, input_config)
+
+    with pytest.raises(ValidationRuleError, match="forbidden"):
+        validate_output_policies(
+            result(["[provider_blacklist_flag] No blacklist flag is present."], True),
+            config,
+            {**INPUT, "provider_blacklist_flag": False, "investigation_triggered": False},
+            input_config,
+        )
+
+    with pytest.raises(ValidationRuleError, match="required"):
+        validate_output_policies(
+            result(["[document_status] Verify the documents."], True),
+            config,
+            {**INPUT, "provider_blacklist_flag": True, "investigation_triggered": True},
+            input_config,
+        )
+
+
+def test_POL_03_conditional_evidence_rules_reject_non_prompt_fields():
+    invalid = {
+        **OUTPUT_CONFIG,
+        "evidence": {
+            "array_fields": ["review_flags"],
+            "conditional_references": [
+                {"input_field": "fraud_indicator", "equals": True, "effect": "require"},
+            ],
+        },
+    }
+    with pytest.raises(BehaviorDefinitionError, match="outside input.prompt_fields"):
+        _validate_output_policy_config(invalid, INPUT_CONFIG)
+
+
+def test_PRV_04_failure_log_records_hash_and_metadata_but_never_raw_output(tmp_path, monkeypatch):
+    from vaiibu.plumber.runtime import ModelExecutionError, _write_failure_log
+
+    monkeypatch.chdir(tmp_path)
+    secret_output = '{"summary":"CANARY_SECRET_MODEL_OUTPUT_91827"}'
+    _write_failure_log(
+        "test_behavior",
+        {"name": "test-model"},
+        ModelExecutionError("invalid model output"),
+        secret_output,
+        attempts=2,
+        latency_ms=1234,
+    )
+    record = (tmp_path / "failures.log").read_text(encoding="utf-8")
+    assert "CANARY_SECRET_MODEL_OUTPUT_91827" not in record
+    assert "last_output_sha256:" in record
+    assert "last_output_chars:" in record
+    assert "attempts: 2" in record
+    assert "latency_ms: 1234" in record
+
+
+def test_PRV_05_remote_endpoint_requires_explicit_opt_in():
+    from vaiibu.plumber.runtime import BehaviorDefinitionError
+
+    with pytest.raises(BehaviorDefinitionError, match="Remote Ollama endpoints are disabled"):
+        call_ollama(
+            {"name": "test-model", "base_url": "https://ollama.example.com"},
+            "system",
+            "user",
+        )
+
+
+def test_MDL_05_length_finish_reason_is_rejected_even_when_content_looks_complete():
+    from unittest.mock import MagicMock
+    from vaiibu.plumber.runtime import ModelExecutionError
+
+    body = {
+        "message": {"role": "assistant", "content": '{"ok": true}'},
+        "done": True,
+        "done_reason": "length",
+        "eval_count": 100,
+        "prompt_eval_count": 200,
+    }
+    response = MagicMock()
+    response.__enter__.return_value.read.return_value = json.dumps(body).encode("utf-8")
+    with patch("vaiibu.plumber.runtime.urllib.request.urlopen", return_value=response):
+        with pytest.raises(ModelExecutionError, match="generation budget exhausted"):
+            call_ollama(
+                {"name": "test-model", "base_url": "http://127.0.0.1:11434"},
+                "system",
+                "user",
+            )
+
+
+
+def test_SAF_01_prohibited_terms_policy_rejects_outcome_and_fraud_language():
+    config = {
+        **OUTPUT_CONFIG,
+        "prohibited_terms": ["approve", "rejected", "fraud"],
+    }
+    _validate_output_policy_config(config, INPUT_CONFIG)
+
+    bad = result(["[document_status] This claim is not fraudulent."], True)
+    config["prohibited_terms"].append("fraudulent")
+    with pytest.raises(ValidationRuleError, match="prohibited output language"):
+        validate_output_policies(bad, config, INPUT, INPUT_CONFIG)
+
+
+def test_prohibited_terms_configuration_rejects_duplicates_and_empty_terms():
+    invalid = {**OUTPUT_CONFIG, "prohibited_terms": ["fraud", "Fraud"]}
+    with pytest.raises(BehaviorDefinitionError, match="duplicates"):
+        _validate_output_policy_config(invalid, INPUT_CONFIG)
+
+    invalid = {**OUTPUT_CONFIG, "prohibited_terms": ["  "]}
+    with pytest.raises(BehaviorDefinitionError, match="non-empty strings"):
+        _validate_output_policy_config(invalid, INPUT_CONFIG)

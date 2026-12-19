@@ -1,11 +1,17 @@
 # Production readiness status
 
-Last reviewed: 2026-12-19  
+Last reviewed: 2026-12-20  
 Repository: `CraigMLdsouza/plumber`  
 Main commit reviewed: `7b15db25bf516b51005a46dc948d21882d86e81c` (latest `main` before this documentation update)  
 Release candidate: `v0.2.2` (version tag and publishing still pending)
 
 This document distinguishes capabilities present in the repository from capabilities that still require integration or operational validation. It is not a claim that every deployment topology has been production-certified.
+
+## PR #26 product and documentation review
+
+The feature branch now includes a consolidated developer documentation set: the [documentation index](README.md), [contract authoring](CONTRACTS.md), [behavior authoring](BEHAVIORS.md), [Core policy authoring](CORE_POLICY.md), [Core API and wire contracts](CORE_API.md), [Core configuration](CONFIGURATION.md), expanded [integration recipes](INTEGRATIONS.md), [architecture](ARCHITECTURE.md), and [troubleshooting](TROUBLESHOOTING.md). The top-level README has been reworked as the product entry point. These pages are written against the current Rust/Python implementation and explicitly describe unsupported or incomplete areas, including HTTP-only MCP proxying, fixed upstream timeout, approval request lifecycle, and the hosted Cloud policy-publisher boundary.
+
+The same branch also fixes Windows test-harness console encoding and removes rejected JSON values and unknown property names from Core schema-validation error messages. The latter change is intended to keep policy response reasons and audit metadata from echoing submitted values. The new exact-head CI run must pass before this PR is merged. Do not treat the historical `main` verification snapshot below as verification of PR #26.
 
 The latest `main` commit reviewed here (`7b15db2`) passed push-triggered CI run `50393287327` (run #164). All six jobs passed: Rust Core, the Docker image smoke test, and Python 3.10, 3.11, 3.12 and 3.13. The Docker job validated deployment manifests, linted/rendered Helm, built the production image and completed the hardened-container upstream round trip. Python 3.12 also built and validated the distributions. The release-publishing workflow was skipped because this was not a release-tag event.
 

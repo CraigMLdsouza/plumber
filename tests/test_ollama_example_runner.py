@@ -130,3 +130,175 @@ def test_report_aggregation_includes_resumed_results(tmp_path):
     assert summary["completed"] == 2
     assert summary["priority_counts"] == {"medium": 1, "high": 1}
     assert summary["latencies_ms"] == [1200.0, 2400.0]
+
+
+
+def test_BHV_04_config_precedence_is_cli_then_environment_then_yaml_then_default():
+    from argparse import Namespace
+
+    args = Namespace(
+        model=None, ollama_url=None, num_ctx=None, num_predict=2048,
+        temperature=None, keep_alive=None, num_gpu=None,
+    )
+    behavior = {
+        "model": {
+            "name": "yaml-model",
+            "base_url": "http://127.0.0.1:11434",
+            "temperature": 0.25,
+            "keep_alive": "5m",
+            "options": {"num_ctx": 6144, "num_predict": 700, "num_gpu": 12},
+        }
+    }
+    values, sources = RUNNER.resolve_effective_options(
+        args,
+        behavior,
+        {"PLUMBER_MODEL": "env-model", "PLUMBER_NUM_CTX": "8192"},
+    )
+    assert values == {
+        "model": "env-model",
+        "ollama_url": "http://127.0.0.1:11434",
+        "num_ctx": 8192,
+        "num_predict": 2048,
+        "temperature": 0.25,
+        "keep_alive": "5m",
+        "num_gpu": 12,
+    }
+    assert sources["model"] == "environment"
+    assert sources["num_ctx"] == "environment"
+    assert sources["num_predict"] == "cli"
+    assert sources["temperature"] == "behavior_yaml"
+    values, sources = RUNNER.resolve_effective_options(
+        Namespace(model=None, ollama_url=None, num_ctx=None, num_predict=None,
+                  temperature=None, keep_alive=None, num_gpu=None),
+        {"model": {}},
+        {},
+    )
+    assert values["num_ctx"] == 4096
+    assert sources["num_ctx"] == "default"
+
+
+def test_RES_05_report_aggregation_uses_latest_record_per_row(tmp_path):
+    output = tmp_path / "results.jsonl"
+    rows = [
+        {
+            "row_number": 2,
+            "behavior_fingerprint": "behavior-a",
+            "status": "completed",
+            "result": {"review_priority": "high"},
+            "trace": {"latency_ms": 900},
+        },
+        {
+            "row_number": 2,
+            "behavior_fingerprint": "behavior-a",
+            "status": "failed",
+            "error_type": "ModelExecutionError",
+            "error": "latest attempt failed",
+        },
+        {
+            "row_number": 3,
+            "behavior_fingerprint": "behavior-a",
+            "status": "completed",
+            "result": {"review_priority": "low"},
+            "trace": {"latency_ms": 400},
+        },
+    ]
+    output.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    summary = RUNNER.summarize_results(output, "behavior-a")
+    assert summary["completed"] == 1
+    assert summary["model_failed"] == 1
+    assert summary["priority_counts"] == {"low": 1}
+    assert summary["latencies_ms"] == [400.0]
+
+
+
+def test_bare_environment_ollama_host_is_normalized_to_http():
+    from argparse import Namespace
+
+    args = Namespace(
+        model=None, ollama_url=None, num_ctx=None, num_predict=None,
+        temperature=None, keep_alive=None, num_gpu=None,
+    )
+    values, sources = RUNNER.resolve_effective_options(
+        args, {"model": {}}, {"OLLAMA_HOST": "127.0.0.1:11434"}
+    )
+    assert values["ollama_url"] == "http://127.0.0.1:11434"
+    assert sources["ollama_url"] == "environment"
+
+
+
+def test_CON_01_csv_header_preflight_rejects_missing_required_columns_before_inference(tmp_path):
+    contract = {
+        "input": {
+            "extra_fields": "reject",
+            "schema": {
+                "claim_id": {"type": "string"},
+                "status": {"type": "string"},
+                "optional_note": {"type": "string", "optional": True},
+            },
+        }
+    }
+    csv_path = tmp_path / "missing.csv"
+    csv_path.write_text("claim_id,optional_note\nC-1,hello\n", encoding="utf-8")
+
+    with pytest.raises(RUNNER.AgentError, match="status"):
+        RUNNER.validate_csv_header(csv_path, contract)
+
+
+def test_csv_header_preflight_accepts_alias_and_rejects_duplicate_columns(tmp_path):
+    contract = {
+        "input": {
+            "extra_fields": "reject",
+            "schema": {
+                "claim_id": {"type": "string", "aliases": ["legacy_id"]},
+                "status": {"type": "string"},
+            },
+        }
+    }
+    alias_csv = tmp_path / "alias.csv"
+    alias_csv.write_text("legacy_id,status\nC-1,open\n", encoding="utf-8")
+    assert RUNNER.validate_csv_header(alias_csv, contract) == ["claim_id", "status"]
+
+    different_case_csv = tmp_path / "different-case.csv"
+    different_case_csv.write_text("CLAIM_ID,Status\nC-2,open\n", encoding="utf-8")
+    assert RUNNER.validate_csv_header(different_case_csv, contract) == ["claim_id", "status"]
+
+    duplicate_csv = tmp_path / "duplicate.csv"
+    duplicate_csv.write_text("claim_id,status,status\nC-1,open,closed\n", encoding="utf-8")
+    with pytest.raises(RUNNER.AgentError, match="duplicate"):
+        RUNNER.validate_csv_header(duplicate_csv, contract)
+
+
+def test_csv_header_preflight_ignores_extra_columns_only_when_contract_allows_it(tmp_path):
+    contract = {
+        "input": {
+            "extra_fields": "ignore",
+            "schema": {"claim_id": {"type": "string"}},
+        }
+    }
+    csv_path = tmp_path / "extra.csv"
+    csv_path.write_text("claim_id,export_note\nC-1,ignored\n", encoding="utf-8")
+    assert RUNNER.validate_csv_header(csv_path, contract) == ["claim_id", "export_note"]
+
+
+
+def test_RES_01_append_jsonl_repairs_a_torn_final_record(tmp_path):
+    output = tmp_path / "results.jsonl"
+    output.write_bytes(b'{"row_number": 2, "status": "completed"')
+    RUNNER.append_jsonl(output, {"row_number": 3, "status": "completed"})
+
+    lines = output.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 2
+    assert json.loads(lines[1]) == {"row_number": 3, "status": "completed"}
+
+
+def test_SEC_01_output_path_guard_rejects_parent_traversal_and_symlink_components(tmp_path):
+    assert RUNNER.path_contains_symlink_or_traversal(tmp_path / ".." / "outside.jsonl")
+
+    target = tmp_path / "target"
+    target.mkdir()
+    link = tmp_path / "linked"
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("Symlink creation is unavailable on this platform")
+    assert RUNNER.path_contains_symlink_or_traversal(link / "results.jsonl")

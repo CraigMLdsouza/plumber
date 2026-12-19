@@ -22,6 +22,15 @@ import textwrap
 from pathlib import Path
 from unittest.mock import patch
 
+# Keep the standalone test runner usable on Windows consoles whose default
+# code page cannot encode the Unicode section dividers below.
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except (OSError, ValueError):
+            pass
+
 # ── Make sure app.py is importable from the same directory ───────────────────
 sys.path.insert(0, str(Path(__file__).parent))
 
@@ -775,6 +784,19 @@ class TestApplyValidationRules(unittest.TestCase):
                     "min_items": {"tags": 1},
                 },
             )
+
+
+    def test_pattern_failure_does_not_echo_output_value(self):
+        sentinel = "private-customer-message-7231"
+        with self.assertRaises(ValidationRuleError) as context:
+            self._run({"topic": sentinel}, {"pattern": {"topic": r"^safe$"}})
+        self.assertNotIn(sentinel, str(context.exception))
+
+    def test_forbidden_value_failure_does_not_echo_output_value(self):
+        sentinel = "private-customer-status-7231"
+        with self.assertRaises(ValidationRuleError) as context:
+            self._run({"status": sentinel}, {"forbidden_values": {"status": [sentinel]}})
+        self.assertNotIn(sentinel, str(context.exception))
 
 
 # ─────────────────────────────────────────────────────────────────────────────

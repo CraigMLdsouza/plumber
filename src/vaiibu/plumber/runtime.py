@@ -10,6 +10,7 @@ Dependencies:
     pip install google-genai pyyaml pydantic
 """
 
+import ipaddress
 import os
 import sys
 import re
@@ -178,16 +179,33 @@ def _redact_secrets(text: str) -> str:
     return text
 
 
-def _write_failure_log(name: str, model_cfg: dict, err: Exception, raw: str | None) -> None:
-    """Append a failure record. Thread-safe, UTC timezone-aware, secret-redacted."""
+def _write_failure_log(
+    name: str,
+    model_cfg: dict,
+    err: Exception,
+    raw: str | None,
+    *,
+    attempts: int | None = None,
+    latency_ms: int | None = None,
+) -> None:
+    """Append privacy-safe failure metadata; never persist model output.
+
+    Model output can echo sensitive source fields. Keep only its digest and
+    length so failures remain diagnosable without retaining the payload.
+    """
+    raw_text = raw if isinstance(raw, str) else ""
+    raw_digest = hashlib.sha256(raw_text.encode("utf-8")).hexdigest() if raw_text else None
     record = (
         "---\n"
         f"timestamp: {datetime.now(timezone.utc).isoformat()}\n"
         f"behavior: {name}\n"
         f"model: {model_cfg.get('name', 'ollama')}\n"
-        f"error: {_redact_secrets(repr(err))}\n"
-        "raw:\n"
-        f"{_redact_secrets((raw or '<no raw>')[:20000])}\n"
+        f"error_type: {type(err).__name__}\n"
+        f"error: {_redact_secrets(str(err))}\n"
+        f"attempts: {attempts if attempts is not None else 'unknown'}\n"
+        f"latency_ms: {latency_ms if latency_ms is not None else 'unknown'}\n"
+        f"last_output_sha256: {raw_digest or 'none'}\n"
+        f"last_output_chars: {len(raw_text)}\n"
         "---\n"
     )
     with _FAILURE_LOG_LOCK:
@@ -196,6 +214,11 @@ def _write_failure_log(name: str, model_cfg: dict, err: Exception, raw: str | No
         log_path = Path.cwd() / "failures.log"
         with log_path.open("a", encoding="utf-8") as fh:
             fh.write(record)
+        if os.name != "nt":
+            try:
+                log_path.chmod(0o600)
+            except OSError:
+                pass
 
 
 def _validate_resource_name(name: str, resource: str) -> None:
@@ -406,6 +429,15 @@ def _validate_model_config(model_cfg: dict) -> None:
         raise BehaviorDefinitionError("model.think must be a boolean or a non-empty string")
     if "capture_thinking" in model_cfg and not isinstance(model_cfg["capture_thinking"], bool):
         raise BehaviorDefinitionError("model.capture_thinking must be a boolean")
+    if "allow_remote" in model_cfg and not isinstance(model_cfg["allow_remote"], bool):
+        raise BehaviorDefinitionError("model.allow_remote must be a boolean")
+    if "timeout_seconds" in model_cfg and (
+        isinstance(model_cfg["timeout_seconds"], bool)
+        or not isinstance(model_cfg["timeout_seconds"], (int, float))
+        or not math.isfinite(float(model_cfg["timeout_seconds"]))
+        or float(model_cfg["timeout_seconds"]) <= 0
+    ):
+        raise BehaviorDefinitionError("model.timeout_seconds must be a positive finite number")
 
 
 def _validate_schema_definition(schema: dict, label: str) -> None:
@@ -816,6 +848,14 @@ def _validate_output_policy_config(output_config: dict, input_config: dict) -> N
     output_schema = output_config.get("schema", {})
     input_schema = input_config.get("schema", {})
 
+    prohibited_terms = output_config.get("prohibited_terms", [])
+    if not isinstance(prohibited_terms, list) or any(
+        not isinstance(term, str) or not term.strip() for term in prohibited_terms
+    ):
+        raise BehaviorDefinitionError("output.prohibited_terms must be a list of non-empty strings")
+    if len({term.casefold() for term in prohibited_terms}) != len(prohibited_terms):
+        raise BehaviorDefinitionError("output.prohibited_terms cannot contain duplicates")
+
     consistency = output_config.get("consistency", {})
     if not isinstance(consistency, dict):
         raise BehaviorDefinitionError("output.consistency must be a mapping")
@@ -861,7 +901,7 @@ def _validate_output_policy_config(output_config: dict, input_config: dict) -> N
     evidence = output_config.get("evidence", {})
     if not isinstance(evidence, dict):
         raise BehaviorDefinitionError("output.evidence must be a mapping")
-    unknown_evidence = set(evidence) - {"array_fields"}
+    unknown_evidence = set(evidence) - {"array_fields", "conditional_references"}
     if unknown_evidence:
         raise BehaviorDefinitionError(
             f"Unknown output.evidence key(s): {sorted(unknown_evidence)}"
@@ -893,6 +933,43 @@ def _validate_output_policy_config(output_config: dict, input_config: dict) -> N
         if not allowed_input_fields:
             raise BehaviorDefinitionError(
                 "output.evidence requires input.prompt_fields or a non-empty input schema"
+            )
+
+    conditional_rules = evidence.get("conditional_references", [])
+    if not isinstance(conditional_rules, list):
+        raise BehaviorDefinitionError(
+            "output.evidence.conditional_references must be a list"
+        )
+    for index, rule in enumerate(conditional_rules):
+        allowed_keys = {"input_field", "equals", "effect", "output_fields"}
+        if not isinstance(rule, dict) or set(rule) - allowed_keys:
+            raise BehaviorDefinitionError(
+                f"output.evidence.conditional_references[{index}] has unsupported keys"
+            )
+        input_field = rule.get("input_field")
+        if not isinstance(input_field, str) or input_field not in allowed_input_fields:
+            raise BehaviorDefinitionError(
+                f"output.evidence.conditional_references[{index}] references an input field "
+                "outside input.prompt_fields"
+            )
+        if "equals" not in rule or isinstance(rule.get("equals"), (dict, list)):
+            raise BehaviorDefinitionError(
+                f"output.evidence.conditional_references[{index}] must define a scalar equals value"
+            )
+        effect = rule.get("effect")
+        if not isinstance(effect, str) or effect not in {"require", "forbid"}:
+            raise BehaviorDefinitionError(
+                f"output.evidence.conditional_references[{index}].effect must be require or forbid"
+            )
+        selected_outputs = rule.get("output_fields", evidence_fields)
+        if (
+            not isinstance(selected_outputs, list)
+            or not selected_outputs
+            or any(field not in evidence_fields for field in selected_outputs)
+        ):
+            raise BehaviorDefinitionError(
+                f"output.evidence.conditional_references[{index}].output_fields "
+                "must be a non-empty subset of evidence.array_fields"
             )
 
 
@@ -956,6 +1033,50 @@ def validate_output_policies(
                     violations.append(
                         f"'{output_field}[{index}]' references input field(s) not present in this record: {unavailable}"
                     )
+
+        # Conditional references make domain signals enforceable without
+        # hard-coding a particular domain into Plumber's runtime.
+        for index, rule in enumerate(
+            (output_config.get("evidence", {}) or {}).get("conditional_references", [])
+        ):
+            input_field = rule["input_field"]
+            if input_field not in input_data or input_data[input_field] != rule["equals"]:
+                continue
+            selected_outputs = rule.get("output_fields", evidence_fields)
+            referenced = any(
+                input_field in marker.findall(item)
+                for output_field in selected_outputs
+                for item in (data.get(output_field) or [])
+                if isinstance(item, str)
+            )
+            if rule["effect"] == "require" and not referenced:
+                violations.append(
+                    f"evidence reference to '{input_field}' is required when its input value "
+                    f"equals {rule['equals']!r}"
+                )
+            elif rule["effect"] == "forbid" and referenced:
+                violations.append(
+                    f"evidence reference to '{input_field}' is forbidden when its input value "
+                    f"equals {rule['equals']!r}"
+                )
+
+    prohibited_terms = output_config.get("prohibited_terms", [])
+    if prohibited_terms:
+        for field, value in data.items():
+            values = value if isinstance(value, list) else [value]
+            for item in values:
+                if not isinstance(item, str):
+                    continue
+                for term in prohibited_terms:
+                    pattern = re.compile(
+                        rf"(?<![A-Za-z0-9_]){re.escape(term)}(?![A-Za-z0-9_])",
+                        re.IGNORECASE,
+                    )
+                    if pattern.search(item):
+                        violations.append(
+                            f"'{field}' contains prohibited output language configured by output.prohibited_terms"
+                        )
+                        break
 
     if violations:
         raise ValidationRuleError(
@@ -1646,6 +1767,26 @@ def call_ollama(model_cfg: dict, system_prompt: str, user_prompt: str) -> str:
         raise BehaviorDefinitionError("Ollama endpoint must be an absolute HTTP(S) URL.")
     if parsed.query or parsed.fragment:
         raise BehaviorDefinitionError("Ollama endpoint must not contain a query or fragment.")
+    if parsed.username or parsed.password:
+        raise BehaviorDefinitionError(
+            "Ollama endpoint URLs must not embed credentials; use a secured local proxy or approved secret mechanism."
+        )
+    host = (parsed.hostname or "").rstrip(".").lower()
+    try:
+        is_loopback = host == "localhost" or ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        is_loopback = host == "localhost"
+    if not is_loopback and model_cfg.get("allow_remote") is not True:
+        raise BehaviorDefinitionError(
+            "Remote Ollama endpoints are disabled by default because prompt fields may contain "
+            "sensitive data. Set model.allow_remote: true only after reviewing the destination."
+        )
+    if not is_loopback:
+        log(
+            "Remote endpoint explicitly enabled",
+            f"allowlisted prompt fields will be sent to {parsed.scheme}://{parsed.hostname}",
+            YELLOW,
+        )
 
     options = {
         "temperature": temperature,
@@ -1680,8 +1821,14 @@ def call_ollama(model_cfg: dict, system_prompt: str, user_prompt: str) -> str:
     log("Calling model", f"{model_name} (Ollama chat API) [temp={temperature}]", YELLOW)
     started = time.time()
     try:
-        with urllib.request.urlopen(request, timeout=600) as response:
+        with urllib.request.urlopen(
+            request, timeout=float(model_cfg.get("timeout_seconds", 600))
+        ) as response:
             result = json.loads(response.read().decode("utf-8"))
+        if not isinstance(result, dict) or not isinstance(result.get("message"), dict):
+            raise ModelExecutionError(
+                "Ollama returned an invalid response envelope; expected an object with message."
+            )
         message = result.get("message") or {}
         raw_content = message.get("content")
         content, inline_thinking = _split_ollama_thinking(
@@ -1724,6 +1871,16 @@ def call_ollama(model_cfg: dict, system_prompt: str, user_prompt: str) -> str:
         # into the successful execution trace by run_behavior().
         model_cfg["_ollama_response_metadata"] = response_metadata
 
+        # Ollama's length finish reason means the configured generation budget
+        # was exhausted. Never accept a balanced-looking partial object as success.
+        if response_metadata["done_reason"] == "length":
+            raise ModelExecutionError(
+                "Ollama generation budget exhausted (done_reason=length, "
+                f"eval_count={response_metadata['eval_count']}, "
+                f"prompt_eval_count={response_metadata['prompt_eval_count']}, "
+                f"partial_content_chars={len(content)}). Increase num_predict or num_ctx."
+            )
+
         if not content:
             done_reason = response_metadata["done_reason"]
             eval_count = response_metadata["eval_count"]
@@ -1758,9 +1915,10 @@ def call_ollama(model_cfg: dict, system_prompt: str, user_prompt: str) -> str:
                 ) from exc
             raise
     except urllib.error.HTTPError as exc:
-        detail = exc.read(2000).decode("utf-8", "replace")
+        # Do not echo provider response bodies: they may include fragments of
+        # prompts or customer data.
         raise ModelExecutionError(
-            f"Ollama API returned HTTP {exc.code}: {detail}"
+            f"Ollama API returned HTTP {exc.code}."
         ) from exc
     except urllib.error.URLError as exc:
         raise ModelExecutionError(
@@ -1854,8 +2012,9 @@ def parse_output(raw: str) -> dict:
         return json.loads(obj_text)
     except json.JSONDecodeError as e:
         raise ModelExecutionError(
-            f"Model returned malformed JSON after extraction.\nError: {e}\nExtracted:\n{obj_text[:500]}"
-        )
+            "Model returned malformed JSON after extraction "
+            f"(line {e.lineno}, column {e.colno})."
+        ) from e
 
 
 def extract_first_json_object(text: str) -> str:
@@ -2167,13 +2326,11 @@ def apply_validation_rules(data: dict, rules: dict, output_schema: dict) -> None
                         )
                     elif not compiled.fullmatch(val):
                         violations.append(
-                            f"Field '{field}' value {repr(val)} "
-                            f"does not match pattern '{pattern}'"
+                            f"Field '{field}' does not match the configured pattern"
                         )
                 elif not compiled.fullmatch(val):
                     violations.append(
-                        f"Field '{field}' value {repr(val)} "
-                        f"does not match pattern '{pattern}'"
+                        f"Field '{field}' does not match the configured pattern"
                     )
 
     # min_items — for array fields (Change 4)
@@ -2207,7 +2364,7 @@ def apply_validation_rules(data: dict, rules: dict, output_schema: dict) -> None
             val = data.get(field)
             if val is not None and val in forbidden:
                 violations.append(
-                    f"Field '{field}' has forbidden value {repr(val)}"
+                    f"Field '{field}' matches a value in the configured forbidden_values list"
                 )
 
     if violations:
@@ -2764,9 +2921,34 @@ def normalize_before_validation(data: dict, output_schema: dict) -> dict:
     return repaired
 
 def _attach_contract_trace(trace: dict, behavior: dict) -> dict:
+    """Attach stable provenance and precise validation metadata to every path."""
     contract = behavior.get("__contract__")
     if contract:
         trace["contract"] = contract
+        trace["contract_hash"] = contract.get("hash")
+    else:
+        contract_material = json.dumps(
+            behavior.get("input", {}), sort_keys=True, ensure_ascii=False, separators=(",", ":")
+        ).encode("utf-8")
+        trace["contract_hash"] = hashlib.sha256(contract_material).hexdigest()
+
+    decision_mode = trace.get("decision_mode", "llm")
+    trace.setdefault("attempts", 0 if str(decision_mode).startswith("deterministic") else 1)
+    trace["trace_schema_version"] = "1.1"
+    trace["timestamp_utc"] = datetime.now(timezone.utc).isoformat()
+    trace["schema_valid"] = trace.get("validated") is True
+    trace["policy_valid"] = trace.get("validated") is True
+    checks = ["input_contract", "output_schema"]
+    if behavior.get("validation"):
+        checks.append("declared_validation_rules")
+    output_config = behavior.get("output", {})
+    if (output_config.get("consistency") or {}).get("array_boolean"):
+        checks.append("output_consistency")
+    if (output_config.get("evidence") or {}).get("array_fields"):
+        checks.append("evidence_references")
+    trace["validation_checks"] = checks
+    # Backwards-compatible alias; prefer schema_valid, policy_valid and validation_checks.
+    trace.setdefault("validated", trace["schema_valid"] and trace["policy_valid"])
     return trace
 
 
@@ -2927,7 +3109,14 @@ def run_behavior(name: str, input_data: dict) -> tuple[dict, dict]:
                 )
                 continue
             try:
-                _write_failure_log(name, model_cfg, last_err, last_raw)
+                _write_failure_log(
+                    name,
+                    model_cfg,
+                    last_err,
+                    last_raw,
+                    attempts=attempt,
+                    latency_ms=int((time.time() - wall_start) * 1000),
+                )
             except Exception:
                 pass
             if isinstance(last_err, ModelExecutionError):
@@ -2947,6 +3136,7 @@ def run_behavior(name: str, input_data: dict) -> tuple[dict, dict]:
         "latency_ms":    total_ms,
         "validated":     True,
         "decision_mode": "llm",
+        "attempts":      attempt,
         "input_handling": input_handling,
     }
     ollama_metadata = model_cfg.get("_ollama_response_metadata")

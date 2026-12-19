@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import csv
 import hashlib
+import ipaddress
 import json
 import os
 import sys
@@ -173,23 +174,26 @@ def fingerprint(value: Any) -> str:
 
 
 def load_done(path: Path, model: str, behavior_fingerprint: str) -> dict[int, str]:
-    """Resume completed rows only when model, behavior, and source row all match."""
-    completed: dict[int, str] = {}
+    """Resume only the latest completed record for each row when fingerprints match."""
+    latest: dict[int, dict] = {}
     if not path.exists():
-        return completed
+        return {}
     with path.open("r", encoding="utf-8") as stream:
         for line in stream:
             try:
                 item = json.loads(line)
                 if (
-                    item.get("status") == "completed"
-                    and item.get("model") == model
+                    item.get("model") == model
                     and item.get("behavior_fingerprint") == behavior_fingerprint
                 ):
-                    completed[int(item["row_number"])] = item["input_sha256"]
+                    latest[int(item["row_number"])] = item
             except (ValueError, KeyError, TypeError, json.JSONDecodeError):
                 continue
-    return completed
+    return {
+        row_number: item["input_sha256"]
+        for row_number, item in latest.items()
+        if item.get("status") == "completed" and isinstance(item.get("input_sha256"), str)
+    }
 
 
 def ensure_output_compatible(path: Path, model: str, behavior_fingerprint: str) -> None:
@@ -222,47 +226,58 @@ def ensure_output_compatible(path: Path, model: str, behavior_fingerprint: str) 
 
 
 def summarize_results(path: Path, behavior_fingerprint: str) -> dict[str, Any]:
-    """Rebuild aggregate metrics from the durable JSONL, including resumed rows."""
+    """Aggregate the latest durable record per source row (latest-record-wins)."""
     counts = Counter()
     priorities = Counter()
     latencies: list[float] = []
     errors: list[dict] = []
+    latest: dict[tuple[str, int], dict] = {}
     if path.exists():
         with path.open("r", encoding="utf-8") as stream:
-            for line in stream:
+            for line_number, line in enumerate(stream, start=1):
                 try:
                     item = json.loads(line)
-                except json.JSONDecodeError:
+                    if item.get("behavior_fingerprint") != behavior_fingerprint:
+                        continue
+                    if item.get("row_number") is None:
+                        # Older result fixtures predate row_number; count each
+                        # legacy line independently rather than dropping it.
+                        key = ("legacy_line", line_number)
+                    else:
+                        key = ("row", int(item["row_number"]))
+                    latest[key] = item
+                except (ValueError, TypeError, json.JSONDecodeError):
                     continue
-                if item.get("behavior_fingerprint") != behavior_fingerprint:
-                    continue
-                status = item.get("status")
-                if status == "completed":
-                    counts["completed"] += 1
-                    result = item.get("result") or {}
-                    priority = result.get("review_priority")
-                    if isinstance(priority, str):
-                        priorities[priority] += 1
-                    trace = item.get("trace") or {}
-                    latency = trace.get("latency_ms")
-                    if isinstance(latency, (int, float)) and not isinstance(latency, bool):
-                        latencies.append(float(latency))
-                elif status == "contract_rejected":
-                    counts["contract_rejected"] += 1
-                    if len(errors) < 100:
-                        errors.append({
-                            "row_number": item.get("row_number"),
-                            "type": "InputContractError",
-                            "error": item.get("error", "Contract rejected"),
-                        })
-                elif status == "failed":
-                    counts["model_failed"] += 1
-                    if len(errors) < 100:
-                        errors.append({
-                            "row_number": item.get("row_number"),
-                            "type": item.get("error_type", "ModelExecutionError"),
-                            "error": item.get("error", "Model execution failed"),
-                        })
+
+    for row_key, item in latest.items():
+        row_number = item.get("row_number", row_key[1])
+        status = item.get("status")
+        if status == "completed":
+            counts["completed"] += 1
+            result = item.get("result") or {}
+            priority = result.get("review_priority")
+            if isinstance(priority, str):
+                priorities[priority] += 1
+            trace = item.get("trace") or {}
+            latency = trace.get("latency_ms")
+            if isinstance(latency, (int, float)) and not isinstance(latency, bool):
+                latencies.append(float(latency))
+        elif status == "contract_rejected":
+            counts["contract_rejected"] += 1
+            if len(errors) < 100:
+                errors.append({
+                    "row_number": row_number,
+                    "type": "InputContractError",
+                    "error": item.get("error", "Contract rejected"),
+                })
+        elif status == "failed":
+            counts["model_failed"] += 1
+            if len(errors) < 100:
+                errors.append({
+                    "row_number": row_number,
+                    "type": item.get("error_type", "ModelExecutionError"),
+                    "error": item.get("error", "Model execution failed"),
+                })
     return {
         "completed": counts["completed"],
         "contract_rejected": counts["contract_rejected"],
@@ -273,10 +288,25 @@ def summarize_results(path: Path, behavior_fingerprint: str) -> dict[str, Any]:
     }
 
 def append_jsonl(path: Path, item: dict) -> None:
+    # A process can die after writing part of the final JSONL record. Add a
+    # separator before the next append so the next durable record is recoverable.
+    if path.exists() and path.stat().st_size:
+        with path.open("rb") as existing:
+            existing.seek(-1, os.SEEK_END)
+            if existing.read(1) != b"\n":
+                with path.open("ab") as repair:
+                    repair.write(b"\n")
+                    repair.flush()
+                    os.fsync(repair.fileno())
     with path.open("a", encoding="utf-8") as stream:
         stream.write(json.dumps(item, ensure_ascii=False) + "\n")
         stream.flush()
         os.fsync(stream.fileno())
+    if os.name != "nt":
+        try:
+            path.chmod(0o600)
+        except OSError:
+            pass
 
 
 def prepare_workspace(
@@ -288,6 +318,7 @@ def prepare_workspace(
     keep_alive: str,
     temperature: float,
     num_gpu: int | None,
+    allow_remote: bool = False,
 ) -> str:
     """Copy this example's YAML into an isolated project directory and apply CLI overrides."""
     contract_source = EXAMPLE_DIR / "contracts" / f"{CONTRACT}.yaml"
@@ -305,6 +336,7 @@ def prepare_workspace(
     model_config = behavior_data["model"]
     model_config["name"] = model
     model_config["base_url"] = ollama_url.rstrip("/")
+    model_config["allow_remote"] = allow_remote
     model_config["temperature"] = temperature
     model_config["keep_alive"] = keep_alive
     options = dict(model_config.get("options", {}))
@@ -325,25 +357,148 @@ def prepare_workspace(
     })
 
 
+def resolve_effective_options(args: argparse.Namespace, behavior_data: dict, environ=None):
+    """Resolve CLI > environment > behavior YAML > hard-coded fallback."""
+    environ = os.environ if environ is None else environ
+    model_config = behavior_data.get("model", {})
+    model_options = model_config.get("options", {}) or {}
+    values = {}
+    sources = {}
+
+    specs = {
+        "model": ("PLUMBER_MODEL", model_config.get("name"), DEFAULT_MODEL, str),
+        "ollama_url": ("OLLAMA_HOST", model_config.get("base_url"), DEFAULT_OLLAMA_URL, str),
+        "num_ctx": ("PLUMBER_NUM_CTX", model_options.get("num_ctx"), 4096, int),
+        "num_predict": ("PLUMBER_NUM_PREDICT", model_options.get("num_predict"), 450, int),
+        "temperature": ("PLUMBER_TEMPERATURE", model_config.get("temperature"), 0.0, float),
+        "keep_alive": ("PLUMBER_KEEP_ALIVE", model_config.get("keep_alive"), "10m", str),
+        "num_gpu": ("PLUMBER_NUM_GPU", model_options.get("num_gpu"), None, int),
+    }
+    for name, (env_name, yaml_value, fallback, converter) in specs.items():
+        cli_value = getattr(args, name, None)
+        if cli_value is not None:
+            values[name], sources[name] = converter(cli_value), "cli"
+        elif environ.get(env_name) not in (None, ""):
+            try:
+                values[name], sources[name] = converter(environ[env_name]), "environment"
+            except (TypeError, ValueError) as exc:
+                raise AgentError(f"Invalid {env_name} value: expected {converter.__name__}.") from exc
+        elif yaml_value is not None:
+            values[name], sources[name] = converter(yaml_value), "behavior_yaml"
+        else:
+            values[name], sources[name] = fallback, "default"
+    if isinstance(values.get("ollama_url"), str) and "://" not in values["ollama_url"]:
+        values["ollama_url"] = "http://" + values["ollama_url"]
+    return values, sources
+
+
+def path_contains_symlink_or_traversal(path: Path) -> bool:
+    """Reject parent traversal and any symlink component in an output path."""
+    if ".." in path.parts:
+        return True
+    current = Path(path.anchor) if path.is_absolute() else Path.cwd()
+    parts = path.parts[1:] if path.is_absolute() else path.parts
+    for part in parts:
+        current = current / part
+        if current.is_symlink():
+            return True
+    return False
+
+
+def validate_csv_header(csv_path: Path, contract_data: dict) -> list[str]:
+    """Preflight CSV headers before any Ollama chat request is made."""
+    with csv_path.open("r", encoding="utf-8-sig", newline="") as stream:
+        reader = csv.reader(stream)
+        try:
+            headers = next(reader)
+        except StopIteration as exc:
+            raise AgentError("CSV is empty and has no header.") from exc
+
+    if not headers or all(not str(value).strip() for value in headers):
+        raise AgentError("CSV has no usable header.")
+    trimmed = [str(value).strip() for value in headers]
+    input_config = contract_data.get("input", {})
+    schema = input_config.get("schema", {})
+    canonical = set(schema)
+    canonical_by_casefold = {field.casefold(): field for field in canonical}
+    alias_by_casefold = {
+        alias.casefold(): field
+        for field, spec in schema.items()
+        if isinstance(spec, dict)
+        for alias in spec.get("aliases", [])
+    }
+    ignored_by_casefold = {
+        field.casefold(): field for field in input_config.get("ignore_fields", [])
+    }
+    # Canonicalize case variants and aliases before duplicate detection. This
+    # prevents case-only or alias/canonical duplicate columns from overwriting
+    # each other in csv.DictReader.
+    normalized = [
+        canonical_by_casefold.get(
+            name.casefold(),
+            alias_by_casefold.get(
+                name.casefold(),
+                ignored_by_casefold.get(name.casefold(), name),
+            ),
+        )
+        for name in trimmed
+    ]
+    duplicates = sorted({name for name in normalized if normalized.count(name) > 1})
+    if duplicates:
+        raise AgentError(f"CSV contains duplicate header(s) after normalization: {duplicates}")
+
+    ignored = set(input_config.get("ignore_fields", []))
+    allowed_headers = canonical | ignored
+    provided = set(normalized)
+
+    missing = []
+    for field, spec in schema.items():
+        if isinstance(spec, dict) and spec.get("optional", False):
+            continue
+        aliases = spec.get("aliases", []) if isinstance(spec, dict) else []
+        if field not in provided and not any(alias in provided for alias in aliases):
+            missing.append(field)
+    if missing:
+        raise AgentError(
+            "CSV is missing required contract column(s): " + ", ".join(sorted(missing))
+        )
+
+    extras = sorted(provided - allowed_headers)
+    if extras and input_config.get("extra_fields", "reject") != "ignore":
+        raise AgentError(
+            "CSV contains unknown column(s) not declared by the input contract: "
+            + ", ".join(extras)
+        )
+    return normalized
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("csv_path", type=Path, help="CSV containing the full claims schema.")
-    parser.add_argument("--model", default=DEFAULT_MODEL)
-    parser.add_argument("--ollama-url", default=DEFAULT_OLLAMA_URL)
+    parser.add_argument("--model", default=None, help="Override the behavior YAML model.")
+    parser.add_argument("--ollama-url", default=None, help="Override the behavior YAML Ollama endpoint.")
+    parser.add_argument("--allow-remote", action="store_true",
+                        help="Explicitly permit sending allowlisted prompt fields to a remote Ollama endpoint.")
     parser.add_argument("--pull-model", action="store_true")
     parser.add_argument("--limit", type=int, default=0, help="Maximum NEW attempts, including failed attempts; 0 means all.")
     parser.add_argument("--pause", type=float, default=0.0)
-    parser.add_argument("--num-ctx", type=int, default=4096)
-    parser.add_argument("--num-predict", type=int, default=450)
+    parser.add_argument("--num-ctx", type=int, default=None)
+    parser.add_argument("--num-predict", type=int, default=None)
     parser.add_argument("--num-gpu", type=int, default=None,
                         help="Optional GPU-layer override (for example 99); default lets Ollama decide.")
-    parser.add_argument("--keep-alive", default="10m")
-    parser.add_argument("--temperature", type=float, default=0.0)
+    parser.add_argument("--keep-alive", default=None)
+    parser.add_argument("--temperature", type=float, default=None)
     parser.add_argument("--output", type=Path, default=Path("ollama-claims-results.jsonl"))
     parser.add_argument("--report", type=Path, default=Path("ollama-claims-report.json"))
     parser.add_argument("--no-resume", action="store_true")
     parser.add_argument("--report-only", action="store_true", help="Rebuild the aggregate report from existing results without calling Ollama.")
     args = parser.parse_args()
+    behavior_source = EXAMPLE_DIR / "behaviors" / f"{BEHAVIOR}.yaml"
+    behavior_defaults = yaml.safe_load(behavior_source.read_text(encoding="utf-8"))
+    effective_options, option_sources = resolve_effective_options(args, behavior_defaults)
+    for key, value in effective_options.items():
+        setattr(args, key, value)
+    args.option_sources = option_sources
 
     source_csv = args.csv_path.expanduser().resolve()
     original_cwd = Path.cwd()
@@ -351,8 +506,23 @@ def main() -> int:
     report_path = (original_cwd / args.report).resolve() if not args.report.is_absolute() else args.report.resolve()
     if not source_csv.is_file():
         parser.error(f"CSV not found: {source_csv}")
+    contract_source = EXAMPLE_DIR / "contracts" / f"{CONTRACT}.yaml"
+    contract_data_preflight = yaml.safe_load(contract_source.read_text(encoding="utf-8"))
+    try:
+        preflight_headers = validate_csv_header(source_csv, contract_data_preflight)
+    except AgentError as exc:
+        parser.error(str(exc))
     if source_csv in {output_path, report_path}:
         parser.error("Output files cannot overwrite the input CSV.")
+    if output_path == report_path:
+        parser.error("--output and --report must be different files.")
+    raw_output = args.output if args.output.is_absolute() else original_cwd / args.output
+    raw_report = args.report if args.report.is_absolute() else original_cwd / args.report
+    if (
+        path_contains_symlink_or_traversal(raw_output)
+        or path_contains_symlink_or_traversal(raw_report)
+    ):
+        parser.error("Output and report paths must not traverse parent directories or symlinks.")
     if args.limit < 0 or args.pause < 0 or args.num_ctx < 512 or args.num_predict < 32:
         parser.error("--limit/--pause must be >= 0; --num-ctx >= 512; --num-predict >= 32.")
     if args.num_gpu is not None and args.num_gpu < 0:
@@ -363,9 +533,17 @@ def main() -> int:
         parser.error("--report-only cannot be combined with --no-resume.")
 
     endpoint = urllib.parse.urlparse(args.ollama_url)
-    is_local = endpoint.hostname in {"127.0.0.1", "localhost", "::1"}
+    endpoint_host = (endpoint.hostname or "").rstrip(".").lower()
+    try:
+        is_local = endpoint_host == "localhost" or ipaddress.ip_address(endpoint_host).is_loopback
+    except ValueError:
+        is_local = endpoint_host == "localhost"
+    if not is_local and not args.allow_remote:
+        parser.error(
+            "Remote Ollama endpoints are disabled by default. Review the destination and pass --allow-remote explicitly."
+        )
     if not is_local:
-        print("[privacy] WARNING: selected fields will be transmitted to the configured remote Ollama endpoint.")
+        print("[privacy] WARNING: --allow-remote enabled; allowlisted prompt fields will be transmitted to the configured remote Ollama endpoint.")
     else:
         print("[privacy] Ollama endpoint is local; source rows are not written to results.")
 
@@ -394,6 +572,7 @@ def main() -> int:
             behavior_fingerprint = prepare_workspace(
                 workspace, args.model, args.ollama_url, args.num_ctx,
                 args.num_predict, args.keep_alive, args.temperature, args.num_gpu,
+                args.allow_remote,
             )
             with working_directory(workspace):
                 with redirect_stdout(StringIO()):
@@ -427,8 +606,8 @@ def main() -> int:
 
                     with source_csv.open("r", encoding="utf-8-sig", newline="") as stream:
                         reader = csv.DictReader(stream)
-                        if not reader.fieldnames:
-                            raise AgentError("CSV has no header.")
+                        _ = reader.fieldnames  # consume the source header row
+                        reader.fieldnames = preflight_headers
                         for row_number, row in enumerate(reader, start=2):
                             if args.limit and attempts >= args.limit:
                                 break
@@ -516,7 +695,9 @@ def main() -> int:
             "num_predict": args.num_predict,
             "num_gpu": args.num_gpu if args.num_gpu is not None else "ollama_auto",
             "keep_alive": args.keep_alive,
+            "allow_remote": args.allow_remote,
         },
+        "option_sources": args.option_sources,
         "rows_seen_this_run": counts["rows_seen"],
         "contract_valid": counts["contract_valid"],
         "contract_rejected": counts["contract_rejected"],
@@ -558,6 +739,11 @@ def main() -> int:
         ],
     }
     report_path.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    if os.name != "nt":
+        try:
+            report_path.chmod(0o600)
+        except OSError:
+            pass
     print("\n===== SUMMARY =====")
     for key in ("rows_seen", "contract_valid", "contract_rejected", "reviewed", "skipped", "model_failed"):
         print(f"{key}: {counts[key]}")
