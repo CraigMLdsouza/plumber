@@ -129,11 +129,20 @@ def main(argv: list[str] | None = None) -> int:
             lint_behavior(args.behavior)
             behavior = load_behavior(args.behavior)
             print("SYSTEM PROMPT")
-            print(build_system_prompt(behavior["output"]["schema"]))
+            print(build_system_prompt(
+                behavior["output"]["schema"],
+                behavior.get("instructions"),
+                behavior.get("output", {}),
+                behavior.get("input", {}),
+            ))
+            prompt_fields = behavior["input"].get("prompt_fields")
+            input_schema = behavior["input"]["schema"]
+            preview_fields = prompt_fields if prompt_fields is not None else list(input_schema)
+            preview_input = {field: "<value>" for field in preview_fields if field in input_schema}
             print("\nUSER PROMPT TEMPLATE")
-            print(build_user_prompt({"<field>": "<value>"}))
+            print(build_user_prompt(preview_input))
             print(f"\nBehavior SHA-256: {behavior['__hash__']}")
-            print("No model call was made.")
+            print("Prompt preview uses placeholders. No provider call was made.")
             return 0
         if args.command == "diff":
             diff_behaviors(args.left, args.right)
