@@ -366,6 +366,8 @@ def _validate_model_config(model_cfg: dict) -> None:
                 f"model.temperature must be between 0.0 and 2.0, got {temperature}"
             )
     options = model_cfg.get("options", {})
+    if options and provider.lower() != "ollama":
+        raise BehaviorDefinitionError("model.options is currently supported only for provider: ollama")
     if not isinstance(options, dict):
         raise BehaviorDefinitionError("model.options must be a mapping")
     allowed_options = {"num_ctx", "num_predict", "top_p", "top_k", "repeat_penalty", "seed"}
@@ -801,11 +803,6 @@ def _validate_output_policy_config(output_config: dict, input_config: dict) -> N
     """Validate reusable, declarative output consistency and evidence policies."""
     if not isinstance(output_config, dict):
         raise BehaviorDefinitionError("output must be a mapping")
-    unknown_output_keys = set(output_config) - {"schema", "consistency", "evidence"}
-    if unknown_output_keys:
-        raise BehaviorDefinitionError(
-            f"output has unknown key(s): {sorted(unknown_output_keys)}"
-        )
     output_schema = output_config.get("schema", {})
     input_schema = input_config.get("schema", {})
 
@@ -2967,7 +2964,9 @@ if __name__ == "__main__":
             lint_behavior(behavior_name)
             behavior      = load_behavior(behavior_name)
             output_schema = behavior["output"]["schema"]
-            system_prompt = build_system_prompt(output_schema)
+            system_prompt = build_system_prompt(
+                output_schema, behavior.get("instructions"), behavior.get("output", {}), behavior.get("input", {})
+            )
             user_prompt   = build_user_prompt({"<field>": "<value>"})
 
             print()
