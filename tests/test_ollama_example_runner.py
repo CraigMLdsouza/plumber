@@ -67,3 +67,66 @@ def test_example_behavior_lints_against_its_project_contract(tmp_path):
         RUNNER.lint_behavior(RUNNER.BEHAVIOR)
     finally:
         os.chdir(previous_cwd)
+
+
+def test_working_directory_is_restored_even_when_work_fails(tmp_path):
+    original = Path.cwd()
+    with pytest.raises(RuntimeError, match="simulate failure"):
+        with RUNNER.working_directory(tmp_path):
+            assert Path.cwd() == tmp_path
+            raise RuntimeError("simulate failure")
+    assert Path.cwd() == original
+
+
+def test_runtime_diagnostics_warns_on_cpu_only_ollama(monkeypatch, capsys):
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    responses = [
+        SimpleNamespace(
+            stdout="NAME ID SIZE PROCESSOR CONTEXT RUNNER UNTIL\nqwen2.5:7b id 5.1 GB 100% CPU 4096 llama.cpp 10m",
+            stderr="", returncode=0,
+        ),
+        SimpleNamespace(
+            stdout="NVIDIA GeForce RTX 4060 Laptop GPU, 551.61, 8188, 0, 0",
+            stderr="", returncode=0,
+        ),
+    ]
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
+    with patch.object(RUNNER.subprocess, "run", side_effect=responses):
+        diagnostics = RUNNER.runtime_diagnostics()
+    assert "gpu_warning" in diagnostics
+    assert diagnostics["cuda_visible_devices"] == "0"
+    assert "CPU only" in capsys.readouterr().out
+
+
+def test_report_aggregation_includes_resumed_results(tmp_path):
+    output = tmp_path / "results.jsonl"
+    rows = [
+        {
+            "status": "completed",
+            "behavior_fingerprint": "behavior-a",
+            "model": "qwen2.5:7b",
+            "result": {"review_priority": "medium"},
+            "trace": {"latency_ms": 1200},
+        },
+        {
+            "status": "completed",
+            "behavior_fingerprint": "behavior-a",
+            "model": "qwen2.5:7b",
+            "result": {"review_priority": "high"},
+            "trace": {"latency_ms": 2400},
+        },
+        {
+            "status": "completed",
+            "behavior_fingerprint": "other-behavior",
+            "model": "qwen2.5:7b",
+            "result": {"review_priority": "low"},
+            "trace": {"latency_ms": 999},
+        },
+    ]
+    output.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    summary = RUNNER.summarize_results(output, "behavior-a")
+    assert summary["completed"] == 2
+    assert summary["priority_counts"] == {"medium": 1, "high": 1}
+    assert summary["latencies_ms"] == [1200.0, 2400.0]
