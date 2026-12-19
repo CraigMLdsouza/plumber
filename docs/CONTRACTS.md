@@ -463,6 +463,7 @@ The provider must be configured for the behavior. Gemini requires `GEMINI_API_KE
 
 ## 10. Related material
 
+- [Behavior authoring and Python runtime](BEHAVIORS.md)
 - [Starter contract](../examples/contracts/starter.v1.yaml)
 - [Health-insurance claims contract and behavior](../examples/health_insurance_claims/)
 - [Integration guide](INTEGRATIONS.md)
