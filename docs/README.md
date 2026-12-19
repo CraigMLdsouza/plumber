@@ -8,6 +8,7 @@ Plumber is a contract and policy enforcement layer for AI-powered systems. This 
 |---|---|
 | Install the Python SDK and run a behavior | [Python SDK and contracts](../README.md#python-sdk) |
 | Design, lint, and validate reusable YAML contracts | [Contract authoring guide](CONTRACTS.md) |
+| Configure a behavior, model provider, and output policies | [Behavior authoring guide](BEHAVIORS.md) |
 | Put HTTP APIs and HTTP-based MCP traffic behind Core | [Integration guide](INTEGRATIONS.md) |
 | Write Core rules for schemas, rate limits, and approvals | [Core policy guide](CORE_POLICY.md) |
 | Understand endpoints, errors, approvals, and audit records | [Core API reference](CORE_API.md) |
