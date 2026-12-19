@@ -257,6 +257,7 @@ deterministic:
     technical: [error, broken, timeout]
   defaults:
     priority: normal
+    summary: Classified by deterministic keyword rule.
     needs_human_review: true
 ```
 
