@@ -256,7 +256,11 @@ def test_csv_header_preflight_accepts_alias_and_rejects_duplicate_columns(tmp_pa
     }
     alias_csv = tmp_path / "alias.csv"
     alias_csv.write_text("legacy_id,status\nC-1,open\n", encoding="utf-8")
-    assert RUNNER.validate_csv_header(alias_csv, contract) == ["legacy_id", "status"]
+    assert RUNNER.validate_csv_header(alias_csv, contract) == ["claim_id", "status"]
+
+    different_case_csv = tmp_path / "different-case.csv"
+    different_case_csv.write_text("CLAIM_ID,Status\\nC-2,open\\n", encoding="utf-8")
+    assert RUNNER.validate_csv_header(different_case_csv, contract) == ["claim_id", "status"]
 
     duplicate_csv = tmp_path / "duplicate.csv"
     duplicate_csv.write_text("claim_id,status,status\nC-1,open,closed\n", encoding="utf-8")

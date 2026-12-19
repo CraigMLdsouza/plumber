@@ -417,22 +417,39 @@ def validate_csv_header(csv_path: Path, contract_data: dict) -> list[str]:
     if not headers or all(not str(value).strip() for value in headers):
         raise AgentError("CSV has no usable header.")
     trimmed = [str(value).strip() for value in headers]
-    duplicates = sorted({name for name in trimmed if trimmed.count(name) > 1})
-    if duplicates:
-        raise AgentError(f"CSV contains duplicate header(s): {duplicates}")
-
     input_config = contract_data.get("input", {})
     schema = input_config.get("schema", {})
     canonical = set(schema)
-    alias_to_field = {
-        alias: field
+    canonical_by_casefold = {field.casefold(): field for field in canonical}
+    alias_by_casefold = {
+        alias.casefold(): field
         for field, spec in schema.items()
         if isinstance(spec, dict)
         for alias in spec.get("aliases", [])
     }
+    ignored_by_casefold = {
+        field.casefold(): field for field in input_config.get("ignore_fields", [])
+    }
+    # Canonicalize case variants and aliases before duplicate detection. This
+    # prevents case-only or alias/canonical duplicate columns from overwriting
+    # each other in csv.DictReader.
+    normalized = [
+        canonical_by_casefold.get(
+            name.casefold(),
+            alias_by_casefold.get(
+                name.casefold(),
+                ignored_by_casefold.get(name.casefold(), name),
+            ),
+        )
+        for name in trimmed
+    ]
+    duplicates = sorted({name for name in normalized if normalized.count(name) > 1})
+    if duplicates:
+        raise AgentError(f"CSV contains duplicate header(s) after normalization: {duplicates}")
+
     ignored = set(input_config.get("ignore_fields", []))
-    allowed_headers = canonical | set(alias_to_field) | ignored
-    provided = set(trimmed)
+    allowed_headers = canonical | ignored
+    provided = set(normalized)
 
     missing = []
     for field, spec in schema.items():
@@ -452,7 +469,7 @@ def validate_csv_header(csv_path: Path, contract_data: dict) -> list[str]:
             "CSV contains unknown column(s) not declared by the input contract: "
             + ", ".join(extras)
         )
-    return trimmed
+    return normalized
 
 
 def main() -> int:
@@ -492,7 +509,7 @@ def main() -> int:
     contract_source = EXAMPLE_DIR / "contracts" / f"{CONTRACT}.yaml"
     contract_data_preflight = yaml.safe_load(contract_source.read_text(encoding="utf-8"))
     try:
-        validate_csv_header(source_csv, contract_data_preflight)
+        preflight_headers = validate_csv_header(source_csv, contract_data_preflight)
     except AgentError as exc:
         parser.error(str(exc))
     if source_csv in {output_path, report_path}:
@@ -589,8 +606,8 @@ def main() -> int:
 
                     with source_csv.open("r", encoding="utf-8-sig", newline="") as stream:
                         reader = csv.DictReader(stream)
-                        if not reader.fieldnames:
-                            raise AgentError("CSV has no header.")
+                        _ = reader.fieldnames  # consume the source header row
+                        reader.fieldnames = preflight_headers
                         for row_number, row in enumerate(reader, start=2):
                             if args.limit and attempts >= args.limit:
                                 break
