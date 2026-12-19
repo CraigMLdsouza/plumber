@@ -786,6 +786,19 @@ class TestApplyValidationRules(unittest.TestCase):
             )
 
 
+    def test_pattern_failure_does_not_echo_output_value(self):
+        sentinel = "private-customer-message-7231"
+        with self.assertRaises(ValidationRuleError) as context:
+            self._run({"topic": sentinel}, {"pattern": {"topic": r"^safe$"}})
+        self.assertNotIn(sentinel, str(context.exception))
+
+    def test_forbidden_value_failure_does_not_echo_output_value(self):
+        sentinel = "private-customer-status-7231"
+        with self.assertRaises(ValidationRuleError) as context:
+            self._run({"status": sentinel}, {"forbidden_values": {"status": [sentinel]}})
+        self.assertNotIn(sentinel, str(context.exception))
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # 9. build_system_prompt
 # ─────────────────────────────────────────────────────────────────────────────
