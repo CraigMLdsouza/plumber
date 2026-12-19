@@ -14,6 +14,8 @@ Plumber is a contract and policy enforcement layer for AI-powered systems. This 
 | Configure Core and environment variables | [Configuration reference](CONFIGURATION.md) |
 | Deploy Docker, Kubernetes, or a cloud container | [Production deployment](../deploy/README.md) |
 | Sign policies and rotate trusted publisher keys | [Policy signing guide](../plumber-rust/POLICY_SIGNING.md) |
+| Understand request flow, data boundaries, and failure behavior | [Architecture](ARCHITECTURE.md) |
+| Diagnose installation, routing, policy, identity, and provider issues | [Troubleshooting](TROUBLESHOOTING.md) |
 | Understand what is implemented and what still needs acceptance testing | [Production readiness](PRODUCTION_READINESS.md) |
 | Run a full local claims example | [Health-insurance claims example](../examples/health_insurance_claims/README.md) |
 
