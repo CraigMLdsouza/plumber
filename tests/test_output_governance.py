@@ -259,3 +259,186 @@ def test_ollama_provider_sends_a_real_system_message_and_configured_options():
     assert payload["options"]["num_ctx"] == 4096
     assert payload["keep_alive"] == "10m"
     assert payload["format"] == "json"
+
+
+
+def test_ollama_separates_reasoning_from_final_content_and_records_metrics():
+    from unittest.mock import MagicMock
+
+    from vaiibu.plumber.runtime import call_ollama
+
+    body = {
+        "message": {
+            "role": "assistant",
+            "thinking": "The model reasoned about the response.",
+            "content": '{"ok": true}',
+        },
+        "done": True,
+        "done_reason": "stop",
+        "eval_count": 485,
+        "eval_duration": 1200000000,
+        "prompt_eval_count": 120,
+        "prompt_eval_duration": 300000000,
+        "total_duration": 1800000000,
+        "load_duration": 100000000,
+    }
+    response = MagicMock()
+    response.__enter__.return_value.read.return_value = json.dumps(body).encode("utf-8")
+    model_cfg = {"name": "deepseek-r1:8b", "base_url": "http://127.0.0.1:11434"}
+    with patch("vaiibu.plumber.runtime.urllib.request.urlopen", return_value=response):
+        output = call_ollama(model_cfg, "system", "user")
+
+    assert output == '{"ok": true}'
+    metadata = model_cfg["_ollama_response_metadata"]
+    assert metadata["done_reason"] == "stop"
+    assert metadata["eval_count"] == 485
+    assert metadata["prompt_eval_count"] == 120
+    assert metadata["thinking_present"] is True
+    assert metadata["thinking_source"] == "separate"
+    assert "thinking" not in metadata  # raw reasoning capture is opt-in
+
+
+def test_ollama_strips_inline_think_blocks_and_can_capture_them():
+    from unittest.mock import MagicMock
+
+    from vaiibu.plumber.runtime import call_ollama
+
+    body = {
+        "message": {
+            "role": "assistant",
+            "content": '<think>Reasoning emitted inline.</think>\\n{"ok": true}',
+        },
+        "done": True,
+        "done_reason": "stop",
+        "eval_count": 40,
+        "prompt_eval_count": 12,
+    }
+    response = MagicMock()
+    response.__enter__.return_value.read.return_value = json.dumps(body).encode("utf-8")
+    model_cfg = {
+        "name": "deepseek-r1:8b",
+        "base_url": "http://127.0.0.1:11434",
+        "capture_thinking": True,
+    }
+    with patch("vaiibu.plumber.runtime.urllib.request.urlopen", return_value=response):
+        output = call_ollama(model_cfg, "system", "user")
+
+    assert output == '{"ok": true}'
+    metadata = model_cfg["_ollama_response_metadata"]
+    assert metadata["thinking_source"] == "inline"
+    assert metadata["thinking"] == "Reasoning emitted inline."
+
+
+def test_ollama_classifies_empty_length_response_as_budget_exhaustion():
+    from unittest.mock import MagicMock
+
+    from vaiibu.plumber.runtime import ModelExecutionError, call_ollama
+
+    body = {
+        "message": {"role": "assistant", "thinking": "Still reasoning.", "content": ""},
+        "done": True,
+        "done_reason": "length",
+        "eval_count": 1024,
+        "prompt_eval_count": 1100,
+    }
+    response = MagicMock()
+    response.__enter__.return_value.read.return_value = json.dumps(body).encode("utf-8")
+    with patch("vaiibu.plumber.runtime.urllib.request.urlopen", return_value=response):
+        with pytest.raises(ModelExecutionError, match="generation budget exhausted.*eval_count=1024"):
+            call_ollama(
+                {"name": "deepseek-r1:8b", "base_url": "http://127.0.0.1:11434"},
+                "system",
+                "user",
+            )
+
+
+def test_ollama_classifies_stopped_empty_content_separately_from_budget_exhaustion():
+    from unittest.mock import MagicMock
+
+    from vaiibu.plumber.runtime import ModelExecutionError, call_ollama
+
+    body = {
+        "message": {"role": "assistant", "thinking": "Reasoning completed.", "content": ""},
+        "done": True,
+        "done_reason": "stop",
+        "eval_count": 485,
+        "prompt_eval_count": 120,
+    }
+    response = MagicMock()
+    response.__enter__.return_value.read.return_value = json.dumps(body).encode("utf-8")
+    with patch("vaiibu.plumber.runtime.urllib.request.urlopen", return_value=response):
+        with pytest.raises(ModelExecutionError, match="empty final answer.*done_reason='stop'"):
+            call_ollama(
+                {"name": "deepseek-r1:8b", "base_url": "http://127.0.0.1:11434"},
+                "system",
+                "user",
+            )
+
+
+def test_ollama_think_setting_is_passed_through_without_assuming_it_suppresses_reasoning():
+    from unittest.mock import MagicMock
+
+    from vaiibu.plumber.runtime import call_ollama
+
+    body = {
+        "message": {"role": "assistant", "content": '{"ok": true}'},
+        "done": True,
+        "done_reason": "stop",
+    }
+    response = MagicMock()
+    response.__enter__.return_value.read.return_value = json.dumps(body).encode("utf-8")
+    model_cfg = {
+        "name": "test-model",
+        "base_url": "http://127.0.0.1:11434",
+        "think": False,
+    }
+    with patch("vaiibu.plumber.runtime.urllib.request.urlopen", return_value=response) as mocked:
+        call_ollama(model_cfg, "system", "user")
+    payload = json.loads(mocked.call_args.args[0].data.decode("utf-8"))
+    assert payload["think"] is False
+
+
+def test_run_behavior_attaches_ollama_response_metrics_to_trace():
+    import os
+
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        (root / "behaviors").mkdir()
+        behavior = """
+        name: ollama_trace_metadata
+        model:
+          provider: ollama
+          name: test-model
+        input:
+          prompt_fields: [source]
+          schema:
+            source: string
+        output:
+          schema:
+            answer: string
+        """
+        (root / "behaviors" / "ollama_trace_metadata.yaml").write_text(
+            textwrap.dedent(behavior), encoding="utf-8"
+        )
+        previous_cwd = Path.cwd()
+        try:
+            os.chdir(root)
+
+            def fake_call(model_cfg, system_prompt, user_prompt):
+                model_cfg["_ollama_response_metadata"] = {
+                    "done_reason": "stop",
+                    "eval_count": 42,
+                    "prompt_eval_count": 17,
+                    "thinking_present": True,
+                }
+                return '{"answer":"validated"}'
+
+            with patch("vaiibu.plumber.runtime.call_model", side_effect=fake_call):
+                output, trace = run_behavior(
+                    "ollama_trace_metadata", {"source": "a source record"}
+                )
+            assert output == {"answer": "validated"}
+            assert trace["provider_response"]["eval_count"] == 42
+            assert trace["provider_response"]["thinking_present"] is True
+        finally:
+            os.chdir(previous_cwd)
