@@ -474,7 +474,7 @@ mod tests {
         let extra_key = "private-patient-field-7391";
         let additional_error = validate(
             &json!({"type": "object", "additionalProperties": false}),
-            &json!({extra_key: "secret"}),
+            &json!({(extra_key): "secret"}),
         ).unwrap_err().join(" ");
         assert!(!additional_error.contains(extra_key));
         assert!(!additional_error.contains("secret"));
