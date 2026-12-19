@@ -30,6 +30,8 @@ All notable changes to Plumber are recorded here.
 - A product-focused README and documentation index that separate the Python SDK, Core proxy, deployment workflow, and operational boundaries.
 - Core schema validation diagnostics that avoid echoing rejected values or unexpected JSON property names into policy responses and audit reasons.
 - UTF-8-safe standalone test harness output for Windows consoles.
+- Behavior prompt simulation now includes configured instructions, output policies, and only the fields allowed by `input.prompt_fields`.
+- Python output-validation diagnostics no longer echo rejected field values for pattern and forbidden-value failures.
 
 ### Notes
 - Evidence references verify field provenance pointers only; they do not prove that a model's interpretation is correct.
