@@ -313,7 +313,7 @@ When an LLM response fails JSON parsing, output schema validation, or a configur
 
 Evidence references establish which input fields the model says it relied on. They do not prove that the interpretation is correct, that the field is reliable, or that a conclusion follows from it. Domain rules, source-document checks, authorisation and human review remain application responsibilities.
 
-Ollama model options are behavior-configurable. Supported options currently include `num_ctx`, `num_predict`, `num_gpu`, `top_p`, `top_k`, `repeat_penalty`, and `seed`; `keep_alive` controls model residency. Ollama controls GPU offload automatically unless an explicit `num_gpu` layer setting is provided. See the [health-insurance Ollama example](examples/health_insurance_claims/README.md) for a complete runnable workflow.
+Ollama model options are behavior-configurable. Supported options currently include `num_ctx`, `num_predict`, `num_gpu`, `top_p`, `top_k`, `repeat_penalty`, and `seed`; `keep_alive` controls model residency. Ollama controls GPU offload automatically unless an explicit `num_gpu` layer setting is provided. See the [health-insurance Ollama example](examples/health_insurance_claims/README.md) for a complete runnable workflow. The provider calls Ollama's native `/api/chat` endpoint with separate `system` and `user` messages and JSON response mode; it does not require LangChain.
 
 ##### 4. Lint and validate without a model
 
