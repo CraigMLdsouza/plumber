@@ -33,7 +33,7 @@ These are not claimed as complete by this branch:
 - Input coercion fidelity, all CSV encoding/format edge cases, cross-field rules, million-row memory and performance benchmarks.
 - Value fidelity, maximum flag caps, priority/flag consistency, and a domain-reviewed 200+ row golden set with precision/recall and rules-only baseline.
 - Hybrid mode, evaluation CLI, OpenAI-compatible/llama.cpp providers, observability/OpenTelemetry, policy approval workflows and signed behavior bundles.
-- Windows/macOS CI, 24-hour soak/chaos testing, SBOM/signing/license audit and clean-machine quickstart verification.
+- macOS CI, 24-hour soak/chaos testing, SBOM/signing/license audit and clean-machine quickstart verification. A Windows Python matrix is included in this branch but remains unverified until its checks pass.
 - Documentation error catalog and full model-quality report for each shipped example behavior.
 
 ## Release guidance

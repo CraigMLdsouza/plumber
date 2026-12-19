@@ -118,3 +118,25 @@ def test_mock_ollama_server_never_contacts_remote_host_without_opt_in():
             "system",
             "user",
         )
+
+
+
+def test_mock_ollama_scripts_newline_delimited_pull_responses():
+    from urllib.request import Request, urlopen
+
+    with MockOllamaServer([{
+        "status": 200,
+        "ndjson_lines": [{"status": "pulling"}, {"status": "success"}],
+    }]) as server:
+        request = Request(
+            server.base_url + "/api/pull",
+            data=b'{"name":"mock-model","stream":true}',
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urlopen(request, timeout=3) as response:
+            body = response.read()
+    assert body.splitlines() == [
+        b'{"status": "pulling"}',
+        b'{"status": "success"}',
+    ]

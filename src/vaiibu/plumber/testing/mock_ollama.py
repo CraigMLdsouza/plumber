@@ -107,7 +107,7 @@ class MockOllamaServer:
                         for item in scripted["ndjson_lines"]
                     ]
                     try:
-                        self.wfile.write(b"\\n".join(lines) + b"\\n")
+                        self.wfile.write(b"\n".join(lines) + b"\n")
                     except (BrokenPipeError, ConnectionResetError):
                         pass
                     return
