@@ -221,6 +221,57 @@ def ensure_output_compatible(path: Path, model: str, behavior_fingerprint: str) 
         )
 
 
+def summarize_results(path: Path, behavior_fingerprint: str) -> dict[str, Any]:
+    """Rebuild aggregate metrics from the durable JSONL, including resumed rows."""
+    counts = Counter()
+    priorities = Counter()
+    latencies: list[float] = []
+    errors: list[dict] = []
+    if path.exists():
+        with path.open("r", encoding="utf-8") as stream:
+            for line in stream:
+                try:
+                    item = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if item.get("behavior_fingerprint") != behavior_fingerprint:
+                    continue
+                status = item.get("status")
+                if status == "completed":
+                    counts["completed"] += 1
+                    result = item.get("result") or {}
+                    priority = result.get("review_priority")
+                    if isinstance(priority, str):
+                        priorities[priority] += 1
+                    trace = item.get("trace") or {}
+                    latency = trace.get("latency_ms")
+                    if isinstance(latency, (int, float)) and not isinstance(latency, bool):
+                        latencies.append(float(latency))
+                elif status == "contract_rejected":
+                    counts["contract_rejected"] += 1
+                    if len(errors) < 100:
+                        errors.append({
+                            "row_number": item.get("row_number"),
+                            "type": "InputContractError",
+                            "error": item.get("error", "Contract rejected"),
+                        })
+                elif status == "failed":
+                    counts["model_failed"] += 1
+                    if len(errors) < 100:
+                        errors.append({
+                            "row_number": item.get("row_number"),
+                            "type": item.get("error_type", "ModelExecutionError"),
+                            "error": item.get("error", "Model execution failed"),
+                        })
+    return {
+        "completed": counts["completed"],
+        "contract_rejected": counts["contract_rejected"],
+        "model_failed": counts["model_failed"],
+        "priority_counts": dict(priorities),
+        "latencies_ms": latencies,
+        "errors": errors,
+    }
+
 def append_jsonl(path: Path, item: dict) -> None:
     with path.open("a", encoding="utf-8") as stream:
         stream.write(json.dumps(item, ensure_ascii=False) + "\n")
@@ -438,6 +489,8 @@ def main() -> int:
         os.chdir(original_cwd)
 
     elapsed = time.perf_counter() - started
+    cumulative = summarize_results(output_path, behavior_fingerprint)
+    cumulative_latencies = cumulative["latencies_ms"]
     report = {
         "tool": "plumber_ollama_claims_example",
         "plumber_version": __version__,
@@ -455,14 +508,18 @@ def main() -> int:
         "rows_seen_this_run": counts["rows_seen"],
         "contract_valid": counts["contract_valid"],
         "contract_rejected": counts["contract_rejected"],
-        "new_reviews": counts["reviewed"],
-        "skipped_completed": counts["skipped"],
-        "model_failures": counts["model_failed"],
-        "priority_counts": dict(priorities),
+        "new_reviews_this_run": counts["reviewed"],
+        "skipped_completed_this_run": counts["skipped"],
+        "model_failures_this_run": counts["model_failed"],
+        "completed_results_in_file": cumulative["completed"],
+        "contract_rejections_in_file": cumulative["contract_rejected"],
+        "model_failures_in_file": cumulative["model_failed"],
+        "priority_counts": cumulative["priority_counts"],
+        "priority_counts_this_run": dict(priorities),
         "latency_ms": {
-            "median": round(statistics.median(latencies_ms), 2) if latencies_ms else None,
-            "p95": round(sorted(latencies_ms)[min(len(latencies_ms) - 1, int(len(latencies_ms) * 0.95))], 2) if latencies_ms else None,
-            "samples": len(latencies_ms),
+            "median": round(statistics.median(cumulative_latencies), 2) if cumulative_latencies else None,
+            "p95": round(sorted(cumulative_latencies)[min(len(cumulative_latencies) - 1, int(len(cumulative_latencies) * 0.95))], 2) if cumulative_latencies else None,
+            "samples": len(cumulative_latencies),
         },
         "elapsed_seconds": round(elapsed, 2),
         "reviews_per_second": round(counts["reviewed"] / elapsed, 5) if elapsed else None,
@@ -480,7 +537,7 @@ def main() -> int:
         ),
         "gpu_diagnostics_start": startup_diagnostics,
         "gpu_diagnostics_end": ending_diagnostics,
-        "errors": errors,
+        "errors": cumulative["errors"],
         "limitations": [
             "Human-review triage only; not an approval, rejection, coverage, medical, legal, settlement, or fraud decision.",
             "Evidence references confirm that named fields were supplied; they do not prove the model's interpretation is correct.",
@@ -492,7 +549,8 @@ def main() -> int:
     print("\n===== SUMMARY =====")
     for key in ("rows_seen", "contract_valid", "contract_rejected", "reviewed", "skipped", "model_failed"):
         print(f"{key}: {counts[key]}")
-    print(f"priority_counts: {dict(priorities)}")
+    print(f"completed_results_in_file: {cumulative['completed']}")
+    print(f"priority_counts_in_file: {cumulative['priority_counts']}")
     print(f"elapsed: {elapsed:.1f}s")
     print(f"results: {output_path}")
     print(f"report: {report_path}")
