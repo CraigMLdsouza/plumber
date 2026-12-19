@@ -49,6 +49,8 @@ The latest published release and the current unreleased work are distinguished i
 | [Production deployment](deploy/README.md) | Docker Compose, Kubernetes/Helm, ECS/Fargate, Cloud Run, Azure Container Apps |
 | [Policy signing](plumber-rust/POLICY_SIGNING.md) | Offline Ed25519 publisher CLI, verification, keyrings, rotation |
 | [Production readiness](docs/PRODUCTION_READINESS.md) | Implemented capabilities, operational boundaries, release gates |
+| [Architecture](docs/ARCHITECTURE.md) | Request lifecycle, trust boundaries, shared state, failure semantics |
+| [Troubleshooting](docs/TROUBLESHOOTING.md) | Installation, routing, policy, approvals, tenant identity, and provider errors |
 | [Security policy](SECURITY.md) | Reporting security issues |
 | [Changelog](CHANGELOG.md) | Versioned changes and release notes |
 
