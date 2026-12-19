@@ -22,14 +22,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
+import urllib.error
+import urllib.request
 import yaml
 from threading import Lock
 # from google import genai
 # from google.genai import types
 
-# Process-wide Ollama client cache (initialized once to avoid races).
-_OLLAMA_CACHE: dict = {}
-_OLLAMA_CACHE_LOCK = Lock()
 # Serializes failure-log appends from concurrent workers.
 _FAILURE_LOG_LOCK = Lock()
 
@@ -1595,100 +1594,79 @@ def call_model(model_cfg: dict, system_prompt: str, user_prompt: str) -> str:
         )
 
 def call_ollama(model_cfg: dict, system_prompt: str, user_prompt: str) -> str:
+    """Call Ollama's native chat API with distinct system and user messages.
+
+    Ollama owns model placement and GPU offload. The optional model.options.num_gpu
+    setting may override the number of GPU layers; by default Ollama auto-selects.
     """
-    Deterministic Ollama execution path.
-    Matches FAIA usage but adds hard constraints required for Plumber:
-    - disables reasoning
-    - limits token generation
-    - prevents slow drift
-    - forces JSON-only completion
-    """
-
-    # --- Global Ollama instance cache (keyed by model name + temperature) ---
-    # Reusing Ollama instances prevents cold-starts and unstable per-call
-    # instantiation. A lock protects the cache for concurrent access.
-    global _OLLAMA_CACHE, _OLLAMA_CACHE_LOCK
-    try:
-        _OLLAMA_CACHE
-    except NameError:
-        _OLLAMA_CACHE = {}
-        _OLLAMA_CACHE_LOCK = Lock()
-
-    try:
-        from langchain_community.llms import Ollama
-    except ImportError:
-        raise ModelExecutionError(
-            "Ollama provider requested but langchain-community is not installed.\n"
-            "Install it with: pip install langchain-community\n"
-            "Or switch the behavior to provider: gemini."
-        )
-
     model_name = model_cfg.get("name", "phi3:mini")
     temperature = float(model_cfg.get("temperature", 0.0))
-    base_url = _resolve_provider_base_url(model_cfg)
-    options = dict(model_cfg.get("options", {}))
-    keep_alive = model_cfg.get("keep_alive", "30m")
+    base_url = (
+        _resolve_provider_base_url(model_cfg)
+        or os.environ.get("OLLAMA_HOST")
+        or "http://127.0.0.1:11434"
+    ).strip().rstrip("/")
+    if "://" not in base_url:
+        base_url = "http://" + base_url
+    parsed = urlsplit(base_url)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise BehaviorDefinitionError("Ollama endpoint must be an absolute HTTP(S) URL.")
+    if parsed.query or parsed.fragment:
+        raise BehaviorDefinitionError("Ollama endpoint must not contain a query or fragment.")
 
-    log("Calling model", f"{model_name} (LangChain Ollama) [temp={temperature}]", YELLOW)
-    t0 = time.time()
+    options = {
+        "temperature": temperature,
+        "num_predict": 256,
+        "top_p": 1.0,
+        "top_k": 1,
+        "repeat_penalty": 1.0,
+    }
+    options.update(model_cfg.get("options", {}))
+    payload = {
+        "model": model_name,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+        "stream": False,
+        "format": "json",
+        "keep_alive": model_cfg.get("keep_alive", "30m"),
+        "options": options,
+    }
+    request = urllib.request.Request(
+        base_url + "/api/chat",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
 
-    # Enforce constrained, deterministic generation parameters
-    llm_key = (model_name, float(temperature), base_url, json.dumps(options, sort_keys=True), str(keep_alive))
-
+    log("Calling model", f"{model_name} (Ollama chat API) [temp={temperature}]", YELLOW)
+    started = time.time()
     try:
-        with _OLLAMA_CACHE_LOCK:
-            if llm_key not in _OLLAMA_CACHE:
-                # Instantiate once per unique config and reuse. Some versions of
-                # LangChain's Ollama do not accept extra kwargs like keep_alive;
-                # try with the preferred conservative params and fall back to a
-                # compatible constructor if needed.
-                ollama_kwargs = {
-                    "model": model_name,
-                    "temperature": temperature,
-                    "num_predict": 256,
-                    "top_p": 1,
-                    "top_k": 1,
-                    "repeat_penalty": 1.0,
-                    "stop": ["\n\n", "</think>"],
-                    "verbose": False,
-                }
-                ollama_kwargs.update(options)
-                if base_url:
-                    ollama_kwargs["base_url"] = base_url
-                try:
-                    _OLLAMA_CACHE[llm_key] = Ollama(**ollama_kwargs, keep_alive=keep_alive)
-                except Exception:
-                    # Fallback without keep_alive for compatibility
-                    _OLLAMA_CACHE[llm_key] = Ollama(**ollama_kwargs)
+        with urllib.request.urlopen(request, timeout=600) as response:
+            result = json.loads(response.read().decode("utf-8"))
+        message = result.get("message") or {}
+        content = message.get("content")
+        if not isinstance(content, str) or not content.strip():
+            raise ModelExecutionError("Ollama returned an empty chat message.")
+        response_text = extract_first_json_object(content.strip())
+    except urllib.error.HTTPError as exc:
+        detail = exc.read(2000).decode("utf-8", "replace")
+        raise ModelExecutionError(
+            f"Ollama API returned HTTP {exc.code}: {detail}"
+        ) from exc
+    except urllib.error.URLError as exc:
+        raise ModelExecutionError(
+            f"Could not connect to Ollama at {base_url}: {exc.reason}"
+        ) from exc
+    except (TimeoutError, OSError) as exc:
+        raise ModelExecutionError(f"Ollama request failed: {exc}") from exc
+    except json.JSONDecodeError as exc:
+        raise ModelExecutionError(f"Ollama returned invalid JSON: {exc}") from exc
 
-        llm = _OLLAMA_CACHE[llm_key]
-
-        # FAIA-style prompt composition
-        full_prompt = f"{system_prompt}\n\n{user_prompt}"
-
-        raw = llm.invoke(full_prompt)
-        if not raw:
-            raise ModelExecutionError("Model returned empty response")
-
-        response = raw.strip()
-
-        # Cleanup markdown/code fences and headers
-        if "```" in response:
-            parts = response.split("```")
-            response = max(parts, key=len).strip()
-        response = re.sub(r"^json\s*", "", response, flags=re.IGNORECASE).strip()
-
-        # Use balanced-brace extraction to deterministically find the
-        # first complete JSON object (handles nested braces and strings).
-        response = extract_first_json_object(response)
-
-    except Exception as e:
-        raise ModelExecutionError(f"Ollama execution failed: {e}")
-
-    elapsed_ms = int((time.time() - t0) * 1000)
+    elapsed_ms = int((time.time() - started) * 1000)
     log("Model responded", f"{elapsed_ms}ms", GREEN)
-
-    return response
+    return response_text
 
 def call_gemini(model_cfg: dict, system_prompt: str, user_prompt: str) -> str:
     """
