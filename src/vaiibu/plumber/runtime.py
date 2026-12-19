@@ -1535,14 +1535,18 @@ def build_system_prompt(
         )
     evidence_fields = (output_config.get("evidence", {}) or {}).get("array_fields", [])
     if evidence_fields:
+        input_config = input_config or {}
+        allowed = input_config.get("prompt_fields")
+        if allowed is None:
+            allowed = list(input_config.get("schema", {}))
+        example_field = allowed[0] if allowed else "field_name"
         prompt += (
             "\n\nEVIDENCE REFERENCES: Every item in " + ", ".join(evidence_fields) +
             " must include at least one exact input field name in square brackets, " +
-            "for example [claim_amount_inr]. Only reference fields present in the supplied input. " +
+            "for example [" + example_field + "]. Only reference fields present in the supplied input. " +
             "The bracketed name is a pointer, not a claim that the interpretation is proven."
         )
-        allowed = (input_config or {}).get("prompt_fields")
-        if allowed is not None:
+        if allowed:
             prompt += " Allowed input field names: " + ", ".join(allowed) + "."
     return prompt
 
