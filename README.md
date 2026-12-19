@@ -263,6 +263,58 @@ output:
 
 Multiple behaviors can reference the same contract while defining different output schemas and execution policies. A behavior's hash includes the referenced contract hash, and each runtime trace records the contract name, version, and hash. Project-level `contracts/` and `behaviors/` files take precedence over packaged examples, so you can own and evolve your schemas without editing installed files. Create a new versioned contract file when you intentionally change a data boundary.
 
+#### Behavioral output governance
+
+A behavior can carry task-specific system instructions and declarative output policies. These rules are generic and belong to the behavior—not to a particular model or industry.
+
+```yaml
+name: review_record.v1
+model:
+  provider: ollama
+  name: qwen2.5:7b
+  keep_alive: 10m
+  options:
+    num_ctx: 4096
+    num_predict: 450
+
+instructions: |
+  Identify only observations supported by the supplied input.
+  Never infer an outcome that is not present in the source data.
+
+input:
+  prompt_fields: [record_status, amount]
+  schema:
+    record_status: string
+    amount: {type: float, coerce: true}
+
+output:
+  schema:
+    review_recommended: boolean
+    findings:
+      type: array
+      items: string
+  consistency:
+    array_boolean:
+      - array_field: findings
+        boolean_field: review_recommended
+        when_non_empty: true
+        when_empty: false
+  evidence:
+    array_fields: [findings]
+```
+
+Supported output policies:
+
+- `output.consistency.array_boolean`: enforce a declared relationship between an array and a boolean field. This example requires a review recommendation exactly when findings are present.
+- `output.evidence.array_fields`: require each string item to reference at least one exact supplied input field using `[field_name]`. References must be in the prompt allow-list and present in that record.
+- Top-level `instructions`: append behavior-specific system instructions after the generated output-schema instructions. Input is still treated as untrusted data; the schema and deterministic policies remain authoritative.
+
+When an LLM response fails JSON parsing, output schema validation, or a configured output policy, Plumber retries once with the validation error and a correction request. The corrected response passes the same validators; a retry does not bypass enforcement.
+
+Evidence references establish which input fields the model says it relied on. They do not prove that the interpretation is correct, that the field is reliable, or that a conclusion follows from it. Domain rules, source-document checks, authorisation and human review remain application responsibilities.
+
+Ollama model options are behavior-configurable. Supported options currently include `num_ctx`, `num_predict`, `num_gpu`, `top_p`, `top_k`, `repeat_penalty`, and `seed`; `keep_alive` controls model residency. Ollama controls GPU offload automatically unless an explicit `num_gpu` layer setting is provided. See the [health-insurance Ollama example](examples/health_insurance_claims/README.md) for a complete runnable workflow. The provider calls Ollama's native `/api/chat` endpoint with separate `system` and `user` messages and JSON response mode; it does not require LangChain.
+
 ##### 4. Lint and validate without a model
 
 ```bash

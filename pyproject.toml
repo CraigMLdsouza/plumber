@@ -29,8 +29,8 @@ dependencies = ["PyYAML>=6.0"]
 
 [project.optional-dependencies]
 gemini = ["google-genai>=1.0"]
-ollama = ["langchain-community>=0.2"]
-all = ["google-genai>=1.0", "langchain-community>=0.2"]
+ollama = []
+all = ["google-genai>=1.0"]
 dev = ["pytest>=8.0", "build>=1.2", "twine>=5.0"]
 
 [project.scripts]

@@ -1,0 +1,217 @@
+# Reusable input contract for the supplied 15,000-row health-insurance claims dataset.
+# This is an example source contract, not a universal insurance/legal policy.
+#
+# The source's rejection_reason is the literal "N/A" for approved records and
+# populated for rejected records. Financial ratios are recomputed and checked with a small
+# rounding tolerance. This contract validates data shape and internal
+# arithmetic; it does not determine coverage, fraud, medical necessity, or law.
+
+name: health_insurance_claims.v1
+version: "1.0.0"
+description: >
+  Typed CSV contract for a synthetic health-insurance claims operations dataset.
+  It validates field domains, optional rejection reasons, and financial ratios.
+
+input:
+  extra_fields: reject
+  # A reusable input-only contract does not forward claim information to a model.
+  # A project-specific contract version must explicitly opt in to model fields.
+  prompt_fields:
+    - continuous_coverage_months
+    - ped_waiting_period_served
+    - specific_disease_waiting_period_served
+    - grace_period_status
+    - portability_status
+    - sum_insured_enhanced
+    - sum_insured_inr
+    - annual_premium_inr
+    - policy_zone
+    - diagnosis_category
+    - treatment_system
+    - is_modern_treatment
+    - hospital_accreditation
+    - hospitalization_type
+    - hospital_zone
+    - admission_type
+    - days_hospitalised
+    - length_of_stay_hours
+    - active_treatment_flag
+    - hospital_risk_score
+    - provider_blacklist_flag
+    - investigation_triggered
+    - claim_amount_inr
+    - standard_rate_inr
+    - standard_rate_deviation_pct
+    - claim_coverage_ratio
+    - bill_structure
+    - non_medical_expenses_pct
+    - non_medical_deduction_inr
+    - disease_sub_limit_applies
+    - sub_limit_amount_inr
+    - disease_sub_limit_capped
+    - sub_limit_excess_amount_inr
+    - zone_mismatch
+    - zone_copay_amount_inr
+    - mandatory_copay_pct
+    - copay_deduction_inr
+    - pre_auth_status
+    - pre_auth_tat_hours
+    - insurer_cashless_tat_hours
+    - disclosure_of_material_fact
+    - claim_submission_timeline_days
+    - free_look_cancellation
+    - document_submission_mode
+    - document_status
+
+  schema:
+    age: {type: integer, coerce: true, minimum: 18, maximum: 120}
+    gender:
+      type: enum
+      values: [Male, Female]
+    is_senior_citizen: {type: boolean, coerce: true}
+    vulnerable_category:
+      type: enum
+      values: [PwD, HIV_AIDS, Mental_Illness]
+    ped_type:
+      type: enum
+      values: [Hypertension, Diabetes, Hypertension_Diabetes, Heart_Disease, Asthma]
+    continuous_coverage_months: {type: integer, coerce: true, minimum: 0}
+    ped_waiting_period_served: {type: boolean, coerce: true}
+    specific_disease_waiting_period_served: {type: boolean, coerce: true}
+    grace_period_status:
+      type: enum
+      values: [Active, In_Grace_Period, Lapsed]
+    portability_status: {type: boolean, coerce: true}
+    sum_insured_enhanced: {type: boolean, coerce: true}
+    sum_insured_inr: {type: float, coerce: true, minimum: 0.01}
+    annual_premium_inr: {type: integer, coerce: true, minimum: 0}
+    policy_zone:
+      type: enum
+      values: [Zone_A, Zone_B, Zone_C]
+    diagnosis_category:
+      type: enum
+      values:
+        - Orthopedic
+        - Cardiac
+        - Diabetes_Complications
+        - Maternity
+        - Cataract
+        - Cancer
+        - Hernia
+        - General_Surgery
+        - Kidney_Stones
+        - Mental_Health
+    treatment_system:
+      type: enum
+      values: [Allopathy, AYUSH]
+    is_modern_treatment: {type: boolean, coerce: true}
+    hospital_accreditation:
+      type: enum
+      values: [NABH_Accredited, Non_NABH, Government_Recognized, Unregistered]
+    hospitalization_type:
+      type: enum
+      values: [Network, Non_Network]
+    hospital_zone:
+      type: enum
+      values: [Zone_A, Zone_B, Zone_C]
+    admission_type:
+      type: enum
+      values: [Planned, Emergency]
+    days_hospitalised: {type: integer, coerce: true, minimum: 1}
+    length_of_stay_hours: {type: integer, coerce: true, minimum: 1}
+    active_treatment_flag: {type: boolean, coerce: true}
+    hospital_risk_score: {type: float, coerce: true, minimum: 0, maximum: 100}
+    provider_blacklist_flag: {type: boolean, coerce: true}
+    investigation_triggered: {type: boolean, coerce: true}
+    investigation_outcome:
+      type: enum
+      values: [Not_Investigated, Cleared, Fraud_Confirmed, Overcharging_Found, Inconclusive]
+    claim_amount_inr: {type: integer, coerce: true, minimum: 1}
+    standard_rate_inr: {type: integer, coerce: true, minimum: 1}
+    standard_rate_deviation_pct: {type: float, coerce: true, minimum: -100}
+    claim_coverage_ratio: {type: float, coerce: true, minimum: 0}
+    bill_structure:
+      type: enum
+      values: [Consolidated, Itemised, Disputed]
+    non_medical_expenses_pct: {type: float, coerce: true, minimum: 0, maximum: 100}
+    non_medical_deduction_inr: {type: integer, coerce: true, minimum: 0}
+    disease_sub_limit_applies: {type: boolean, coerce: true}
+    sub_limit_amount_inr: {type: integer, coerce: true, minimum: 0}
+    disease_sub_limit_capped: {type: boolean, coerce: true}
+    sub_limit_excess_amount_inr: {type: integer, coerce: true, minimum: 0}
+    zone_mismatch: {type: boolean, coerce: true}
+    zone_copay_amount_inr: {type: integer, coerce: true, minimum: 0}
+    mandatory_copay_pct: {type: integer, coerce: true, minimum: 0, maximum: 100}
+    copay_deduction_inr: {type: integer, coerce: true, minimum: 0}
+    pre_auth_status:
+      type: enum
+      values: [Not_Required, Approved, Not_Requested, Rejected]
+    pre_auth_tat_hours: {type: float, coerce: true, minimum: 0}
+    insurer_cashless_tat_hours: {type: float, coerce: true, minimum: 0}
+    disclosure_of_material_fact: {type: boolean, coerce: true}
+    fraud_indicator: {type: boolean, coerce: true}
+    claim_submission_timeline_days: {type: integer, coerce: true, minimum: 0}
+    free_look_cancellation: {type: boolean, coerce: true}
+    document_submission_mode:
+      type: enum
+      values: [By_Patient, By_Hospital]
+    document_status:
+      type: enum
+      values: [Complete, Incomplete]
+    previous_claims_count: {type: integer, coerce: true, minimum: 0}
+    settled_amount_inr: {type: integer, coerce: true, minimum: 0}
+    settlement_ratio_pct: {type: float, coerce: true, minimum: 0, maximum: 100}
+    claim_settlement_type:
+      type: enum
+      values: [Rejected, Partial, Full]
+    claim_status:
+      type: enum
+      values: [Rejected, Approved]
+    rejection_reason:
+      type: enum
+      optional: true
+      missing_values: ["N/A", "", null]
+      values:
+        - AYUSH_Non_Accredited_Hospital
+        - Exceeds_Reasonable_Customary_Rate
+        - Fraud_Detected
+        - Free_Look_Cancellation
+        - Incomplete_Documentation
+        - Late_Claim_Submission
+        - Non_Disclosure_Of_Material_Fact
+        - PED_Waiting_Period_Not_Served
+        - Policy_Lapsed
+        - Pre_Auth_Rejected
+        - Provider_Blacklisted
+        - Sum_Insured_Exhausted
+
+  validation:
+    compare:
+      - left: settled_amount_inr
+        operator: lte
+        right: claim_amount_inr
+    ratio_equals:
+      - field: settlement_ratio_pct
+        numerator: settled_amount_inr
+        denominator: claim_amount_inr
+        multiplier: 100
+        tolerance: 0.01
+      - field: claim_coverage_ratio
+        numerator: claim_amount_inr
+        denominator: sum_insured_inr
+        multiplier: 100
+        tolerance: 0.01
+      - field: standard_rate_deviation_pct
+        numerator: claim_amount_inr
+        denominator: standard_rate_inr
+        multiplier: 100
+        offset: -100
+        tolerance: 0.01
+    required_if:
+      - field: rejection_reason
+        when_field: claim_status
+        equals: Rejected
+    forbidden_if:
+      - field: rejection_reason
+        when_field: claim_status
+        equals: Approved
