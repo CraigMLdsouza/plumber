@@ -261,7 +261,7 @@ fn validate_at(
                         .filter(|k| props.is_none_or(|p| !p.contains_key(*k)))
                         .collect();
                     for k in extra {
-                        errors.push(format!("{path}: additional property '{k}' is not allowed"));
+                        errors.push(format!("{path}: an additional property is not allowed"));
                     }
                 }
                 Value::Bool(true) => { /* allow */ }
@@ -470,6 +470,14 @@ mod tests {
         ).unwrap_err().join(" ");
         assert!(!numeric_error.contains("987654321.25"));
         assert!(numeric_error.contains("maximum 10"));
+
+        let extra_key = "private-patient-field-7391";
+        let additional_error = validate(
+            &json!({"type": "object", "additionalProperties": false}),
+            &json!({extra_key: "secret"}),
+        ).unwrap_err().join(" ");
+        assert!(!additional_error.contains(extra_key));
+        assert!(!additional_error.contains("secret"));
     }
 
 }
