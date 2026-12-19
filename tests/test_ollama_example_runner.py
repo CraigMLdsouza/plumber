@@ -208,3 +208,18 @@ def test_report_aggregation_uses_latest_record_per_row(tmp_path):
     assert summary["model_failed"] == 1
     assert summary["priority_counts"] == {"low": 1}
     assert summary["latencies_ms"] == [400.0]
+
+
+
+def test_bare_environment_ollama_host_is_normalized_to_http():
+    from argparse import Namespace
+
+    args = Namespace(
+        model=None, ollama_url=None, num_ctx=None, num_predict=None,
+        temperature=None, keep_alive=None, num_gpu=None,
+    )
+    values, sources = RUNNER.resolve_effective_options(
+        args, {"model": {}}, {"OLLAMA_HOST": "127.0.0.1:11434"}
+    )
+    assert values["ollama_url"] == "http://127.0.0.1:11434"
+    assert sources["ollama_url"] == "environment"

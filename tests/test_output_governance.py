@@ -577,3 +577,18 @@ def test_ollama_length_finish_reason_is_rejected_even_when_content_looks_complet
                 "system",
                 "user",
             )
+
+
+
+def test_conditional_evidence_rejects_value_with_wrong_declared_type():
+    invalid = {
+        **OUTPUT_CONFIG,
+        "evidence": {
+            "array_fields": ["review_flags"],
+            "conditional_references": [
+                {"input_field": "document_status", "equals": False, "effect": "require"},
+            ],
+        },
+    }
+    with pytest.raises(BehaviorDefinitionError, match="incompatible"):
+        _validate_output_policy_config(invalid, INPUT_CONFIG)

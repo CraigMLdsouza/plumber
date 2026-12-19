@@ -369,6 +369,8 @@ def resolve_effective_options(args: argparse.Namespace, behavior_data: dict, env
             values[name], sources[name] = converter(yaml_value), "behavior_yaml"
         else:
             values[name], sources[name] = fallback, "default"
+    if isinstance(values.get("ollama_url"), str) and "://" not in values["ollama_url"]:
+        values["ollama_url"] = "http://" + values["ollama_url"]
     return values, sources
 
 
