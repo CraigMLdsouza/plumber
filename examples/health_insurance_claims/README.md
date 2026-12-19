@@ -113,6 +113,14 @@ python examples/health_insurance_claims/ollama_claims_agent.py dataset.csv --mod
 
 Resume only skips completed records with matching model, behavior/contract fingerprint, row number, and input fingerprint. Failed rows can be retried on a later run. `--limit` counts new attempts including failures.
 
+If an inference run completed and saved its JSONL but failed while writing the report (for example, a Windows temporary-directory cleanup issue), regenerate the report without making further model calls:
+
+```powershell
+python examples/health_insurance_claims/ollama_claims_agent.py dataset.csv --model qwen2.5:7b --output ollama-qwen25-governed.jsonl --report ollama-qwen25-governed-report.json --report-only
+```
+
+Report-only mode reads the existing JSONL, checks that it belongs to the configured behavior/model, rebuilds aggregate priority and latency statistics, and does not require a running Ollama server.
+
 ### GPU and performance diagnostics
 
 The runner does not implement a separate CUDA inference path. Ollama manages supported GPU offload automatically. At startup and shutdown, the runner records `ollama ps` (including the `PROCESSOR` column) and `nvidia-smi` telemetry when available, plus per-call latency samples, median, p95 and total throughput.
