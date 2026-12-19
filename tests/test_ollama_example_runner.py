@@ -133,7 +133,7 @@ def test_report_aggregation_includes_resumed_results(tmp_path):
 
 
 
-def test_config_precedence_is_cli_then_environment_then_yaml_then_default():
+def test_BHV_04_config_precedence_is_cli_then_environment_then_yaml_then_default():
     from argparse import Namespace
 
     args = Namespace(
@@ -177,7 +177,7 @@ def test_config_precedence_is_cli_then_environment_then_yaml_then_default():
     assert sources["num_ctx"] == "default"
 
 
-def test_report_aggregation_uses_latest_record_per_row(tmp_path):
+def test_RES_05_report_aggregation_uses_latest_record_per_row(tmp_path):
     output = tmp_path / "results.jsonl"
     rows = [
         {
@@ -226,7 +226,7 @@ def test_bare_environment_ollama_host_is_normalized_to_http():
 
 
 
-def test_csv_header_preflight_rejects_missing_required_columns_before_inference(tmp_path):
+def test_CON_01_csv_header_preflight_rejects_missing_required_columns_before_inference(tmp_path):
     contract = {
         "input": {
             "extra_fields": "reject",
@@ -277,7 +277,7 @@ def test_csv_header_preflight_ignores_extra_columns_only_when_contract_allows_it
 
 
 
-def test_append_jsonl_repairs_a_torn_final_record(tmp_path):
+def test_RES_01_append_jsonl_repairs_a_torn_final_record(tmp_path):
     output = tmp_path / "results.jsonl"
     output.write_bytes(b'{"row_number": 2, "status": "completed"')
     RUNNER.append_jsonl(output, {"row_number": 3, "status": "completed"})
@@ -287,7 +287,7 @@ def test_append_jsonl_repairs_a_torn_final_record(tmp_path):
     assert json.loads(lines[1]) == {"row_number": 3, "status": "completed"}
 
 
-def test_output_path_guard_rejects_parent_traversal_and_symlink_components(tmp_path):
+def test_SEC_01_output_path_guard_rejects_parent_traversal_and_symlink_components(tmp_path):
     assert RUNNER.path_contains_symlink_or_traversal(tmp_path / ".." / "outside.jsonl")
 
     target = tmp_path / "target"

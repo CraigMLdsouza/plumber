@@ -469,7 +469,7 @@ def test_ollama_classifies_truncated_json_as_budget_exhaustion():
 
 
 
-def test_conditional_evidence_forbids_false_signals_and_requires_true_signals():
+def test_POL_06_conditional_evidence_forbids_false_signals_and_requires_true_signals():
     config = {
         **OUTPUT_CONFIG,
         "evidence": {
@@ -511,7 +511,7 @@ def test_conditional_evidence_forbids_false_signals_and_requires_true_signals():
         )
 
 
-def test_conditional_evidence_rules_are_rejected_when_they_reference_non_prompt_fields():
+def test_POL_03_conditional_evidence_rules_reject_non_prompt_fields():
     invalid = {
         **OUTPUT_CONFIG,
         "evidence": {
@@ -525,7 +525,7 @@ def test_conditional_evidence_rules_are_rejected_when_they_reference_non_prompt_
         _validate_output_policy_config(invalid, INPUT_CONFIG)
 
 
-def test_failure_log_records_hash_and_metadata_but_never_raw_output(tmp_path, monkeypatch):
+def test_PRV_04_failure_log_records_hash_and_metadata_but_never_raw_output(tmp_path, monkeypatch):
     from vaiibu.plumber.runtime import ModelExecutionError, _write_failure_log
 
     monkeypatch.chdir(tmp_path)
@@ -546,7 +546,7 @@ def test_failure_log_records_hash_and_metadata_but_never_raw_output(tmp_path, mo
     assert "latency_ms: 1234" in record
 
 
-def test_ollama_remote_endpoint_requires_explicit_opt_in():
+def test_PRV_05_remote_endpoint_requires_explicit_opt_in():
     from vaiibu.plumber.runtime import BehaviorDefinitionError
 
     with pytest.raises(BehaviorDefinitionError, match="Remote Ollama endpoints are disabled"):
@@ -557,7 +557,7 @@ def test_ollama_remote_endpoint_requires_explicit_opt_in():
         )
 
 
-def test_ollama_length_finish_reason_is_rejected_even_when_content_looks_complete():
+def test_MDL_05_length_finish_reason_is_rejected_even_when_content_looks_complete():
     from unittest.mock import MagicMock
     from vaiibu.plumber.runtime import ModelExecutionError
 
@@ -580,7 +580,7 @@ def test_ollama_length_finish_reason_is_rejected_even_when_content_looks_complet
 
 
 
-def test_prohibited_terms_policy_rejects_outcome_and_fraud_language():
+def test_SAF_01_prohibited_terms_policy_rejects_outcome_and_fraud_language():
     config = {
         **OUTPUT_CONFIG,
         "prohibited_terms": ["approve", "rejected", "fraud"],

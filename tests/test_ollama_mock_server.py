@@ -6,9 +6,6 @@ No Ollama installation, network access or model download is required.
 from __future__ import annotations
 
 import json
-import threading
-import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -21,75 +18,7 @@ from vaiibu.plumber.runtime import (
 )
 
 
-class MockOllamaServer:
-    def __init__(self, responses=None):
-        self.responses = list(responses or [])
-        self.requests = []
-        self._httpd = None
-        self._thread = None
-
-    def __enter__(self):
-        owner = self
-
-        class Handler(BaseHTTPRequestHandler):
-            def _send(self, status, body):
-                encoded = json.dumps(body).encode("utf-8")
-                self.send_response(status)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(encoded)))
-                self.end_headers()
-                self.wfile.write(encoded)
-
-            def do_GET(self):
-                if self.path == "/api/tags":
-                    self._send(200, {"models": [{"name": "mock-model"}]})
-                else:
-                    self._send(404, {"error": "not found"})
-
-            def do_POST(self):
-                length = int(self.headers.get("Content-Length", "0"))
-                payload = json.loads(self.rfile.read(length).decode("utf-8"))
-                owner.requests.append({"path": self.path, "payload": payload})
-                if owner.responses:
-                    scripted = owner.responses.pop(0)
-                else:
-                    scripted = {
-                        "status": 200,
-                        "body": {
-                            "message": {
-                                "role": "assistant",
-                                "content": '{"answer":"mock-ok"}',
-                            },
-                            "done": True,
-                            "done_reason": "stop",
-                        },
-                    }
-                delay = scripted.get("delay_seconds", 0)
-                if delay:
-                    time.sleep(delay)
-                if self.path == "/api/pull" and scripted.get("stream", False):
-                    self.send_response(scripted.get("status", 200))
-                    self.send_header("Content-Type", "application/x-ndjson")
-                    self.end_headers()
-                    self.wfile.write(b'{"status":"success"}\\n')
-                    return
-                self._send(scripted.get("status", 200), scripted.get("body", {}))
-
-            def log_message(self, *_args):
-                return
-
-        self._httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self._thread = threading.Thread(target=self._httpd.serve_forever, daemon=True)
-        self._thread.start()
-        self.base_url = f"http://127.0.0.1:{self._httpd.server_port}"
-        return self
-
-    def __exit__(self, *_args):
-        if self._httpd is not None:
-            self._httpd.shutdown()
-            self._httpd.server_close()
-        if self._thread is not None:
-            self._thread.join(timeout=2)
+from vaiibu.plumber.testing import MockOllamaServer
 
 
 def _valid_body(answer="mock-ok"):
@@ -141,7 +70,7 @@ def test_mock_ollama_http_error_body_is_not_echoed_into_exception():
     assert "CANARY_PRIVATE_PROVIDER_RESPONSE_991" not in str(exc.value)
 
 
-def test_mock_ollama_only_receives_contract_allowlisted_fields(tmp_path, monkeypatch):
+def test_PRV_02_mock_ollama_only_receives_contract_allowlisted_fields(tmp_path, monkeypatch):
     with MockOllamaServer([{"status": 200, "body": _valid_body("scoped")}]) as server:
         behavior = f"""
         name: mock_prompt_scope
