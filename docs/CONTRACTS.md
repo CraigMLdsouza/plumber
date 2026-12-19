@@ -77,6 +77,11 @@ input:
       coerce: true
       minimum: 1
 
+    minimum_order_quantity:
+      type: integer
+      coerce: true
+      minimum: 1
+
     unit_price:
       type: float
       coerce: true
@@ -274,16 +279,18 @@ The output schema is the structural contract for model results:
 ```yaml
 output:
   schema:
-    summary:
-      type: string
-      max_length: 1200
+    summary: string
     review_recommended: boolean
     findings:
       type: array
       items: string
+
+validation:
+  max_length:
+    summary: 1200
 ```
 
-The SDK also supports deterministic output policies.
+Output field schemas are structural. Output validation rules such as `max_length` are declared in the behavior's top-level `validation` section, not as input-only field options. The SDK also supports deterministic output policies.
 
 ### Consistency: array-to-boolean
 
