@@ -130,3 +130,81 @@ def test_report_aggregation_includes_resumed_results(tmp_path):
     assert summary["completed"] == 2
     assert summary["priority_counts"] == {"medium": 1, "high": 1}
     assert summary["latencies_ms"] == [1200.0, 2400.0]
+
+
+
+def test_config_precedence_is_cli_then_environment_then_yaml_then_default():
+    from argparse import Namespace
+
+    args = Namespace(
+        model=None, ollama_url=None, num_ctx=None, num_predict=2048,
+        temperature=None, keep_alive=None, num_gpu=None,
+    )
+    behavior = {
+        "model": {
+            "name": "yaml-model",
+            "base_url": "http://127.0.0.1:11434",
+            "temperature": 0.25,
+            "keep_alive": "5m",
+            "options": {"num_ctx": 6144, "num_predict": 700, "num_gpu": 12},
+        }
+    }
+    values, sources = RUNNER.resolve_effective_options(
+        args,
+        behavior,
+        {"PLUMBER_MODEL": "env-model", "PLUMBER_NUM_CTX": "8192"},
+    )
+    assert values == {
+        "model": "env-model",
+        "ollama_url": "http://127.0.0.1:11434",
+        "num_ctx": 8192,
+        "num_predict": 2048,
+        "temperature": 0.25,
+        "keep_alive": "5m",
+        "num_gpu": 12,
+    }
+    assert sources["model"] == "environment"
+    assert sources["num_ctx"] == "environment"
+    assert sources["num_predict"] == "cli"
+    assert sources["temperature"] == "behavior_yaml"
+    values, sources = RUNNER.resolve_effective_options(
+        Namespace(model=None, ollama_url=None, num_ctx=None, num_predict=None,
+                  temperature=None, keep_alive=None, num_gpu=None),
+        {"model": {}},
+        {},
+    )
+    assert values["num_ctx"] == 4096
+    assert sources["num_ctx"] == "default"
+
+
+def test_report_aggregation_uses_latest_record_per_row(tmp_path):
+    output = tmp_path / "results.jsonl"
+    rows = [
+        {
+            "row_number": 2,
+            "behavior_fingerprint": "behavior-a",
+            "status": "completed",
+            "result": {"review_priority": "high"},
+            "trace": {"latency_ms": 900},
+        },
+        {
+            "row_number": 2,
+            "behavior_fingerprint": "behavior-a",
+            "status": "failed",
+            "error_type": "ModelExecutionError",
+            "error": "latest attempt failed",
+        },
+        {
+            "row_number": 3,
+            "behavior_fingerprint": "behavior-a",
+            "status": "completed",
+            "result": {"review_priority": "low"},
+            "trace": {"latency_ms": 400},
+        },
+    ]
+    output.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    summary = RUNNER.summarize_results(output, "behavior-a")
+    assert summary["completed"] == 1
+    assert summary["model_failed"] == 1
+    assert summary["priority_counts"] == {"low": 1}
+    assert summary["latencies_ms"] == [400.0]
