@@ -15,6 +15,16 @@ All notable changes to Plumber are recorded here.
 - Optional `model.capture_thinking` for explicitly retaining raw reasoning traces; raw traces are omitted by default to reduce sensitive-data retention.
 - A local Ollama health-claims human-review example with model-aware resumability, a prompt-safe input allow-list, output/evidence governance, GPU diagnostics, and benchmark reporting.
 - Unit tests for output consistency, evidence references, prompt composition, behavior linting, and corrective retry.
+- Declarative `output.evidence.conditional_references` policies that require or forbid evidence citations when prompt-allowlisted input fields match configured scalar values.
+- Configurable `output.prohibited_terms` policies for blocking forbidden phrases in generated output.
+- A reusable, dependency-free `vaiibu.plumber.testing.MockOllamaServer` for scripted local provider responses, request capture, delays, disconnects, malformed bodies, and NDJSON pulls.
+- Local-only Ollama endpoint defaults with explicit opt-in for remote destinations, bounded request timeouts, response-envelope checks, and fail-closed handling for `done_reason=length`.
+- Privacy-safe failure diagnostics that retain error type, attempt count, latency, output digest, and output length without persisting raw model responses.
+- Trace provenance fields for contract hashes, timestamps, attempts, trace schema version, schema validity, policy validity, and the configured validation checks; the legacy `validated` field remains for compatibility.
+- Health-claims CSV header preflight, including missing required columns, aliases, case normalization, duplicate headers, and contract-configured extra-column handling.
+- Example runner configuration precedence (CLI, environment, behavior YAML, defaults), latest-record-wins resume/reporting, torn-JSONL-tail recovery, output-path safety checks, and restrictive POSIX file permissions.
+- Windows Python 3.10–3.13 CI coverage alongside the existing Linux matrix.
+- Regression and integration tests for the privacy, transport, evidence, resume, trace, configuration, and CSV preflight cases above.
 
 ### Notes
 - Evidence references verify field provenance pointers only; they do not prove that a model's interpretation is correct.
