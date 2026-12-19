@@ -306,7 +306,7 @@ def test_ollama_strips_inline_think_blocks_and_can_capture_them():
     body = {
         "message": {
             "role": "assistant",
-            "content": '<think>Reasoning emitted inline.</think>\\n{"ok": true}',
+            "content": '<think>Reasoning emitted inline.</think>\n{"ok": true}',
         },
         "done": True,
         "done_reason": "stop",
@@ -442,3 +442,27 @@ def test_run_behavior_attaches_ollama_response_metrics_to_trace():
             assert trace["provider_response"]["thinking_present"] is True
         finally:
             os.chdir(previous_cwd)
+
+
+
+def test_ollama_classifies_truncated_json_as_budget_exhaustion():
+    from unittest.mock import MagicMock
+
+    from vaiibu.plumber.runtime import ModelExecutionError, call_ollama
+
+    body = {
+        "message": {"role": "assistant", "content": '{"answer": "partial'},
+        "done": True,
+        "done_reason": "length",
+        "eval_count": 4096,
+        "prompt_eval_count": 1800,
+    }
+    response = MagicMock()
+    response.__enter__.return_value.read.return_value = json.dumps(body).encode("utf-8")
+    with patch("vaiibu.plumber.runtime.urllib.request.urlopen", return_value=response):
+        with pytest.raises(ModelExecutionError, match="generation budget exhausted.*partial_content_chars"):
+            call_ollama(
+                {"name": "deepseek-r1:8b", "base_url": "http://127.0.0.1:11434"},
+                "system",
+                "user",
+            )
