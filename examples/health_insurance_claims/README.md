@@ -133,6 +133,17 @@ python examples/health_insurance_claims/ollama_claims_agent.py dataset.csv --mod
 
 Other options include `--num-gpu`, `--keep-alive`, `--temperature`, and `--ollama-url`. The default Ollama URL is `http://127.0.0.1:11434`.
 
+On Windows, if `ollama ps` reports `100% CPU`, the model is running entirely in system RAM. This is an Ollama GPU-discovery/runtime issue, not something the Plumber runner can fix by changing its prompt. Check the NVIDIA driver and environment first:
+
+```powershell
+nvidia-smi --query-gpu=name,driver_version,memory.total,memory.free --format=csv
+$env:CUDA_VISIBLE_DEVICES
+ollama run qwen2.5:7b "Reply only with OK"
+ollama ps
+```
+
+Ollama's current Windows requirements specify NVIDIA driver 551.61 or newer. Make sure `CUDA_VISIBLE_DEVICES` is not set to `-1` or another invalid device. After changing drivers or environment variables, fully quit Ollama from the system tray and restart it so GPU discovery runs again. Inspect `%LOCALAPPDATA%\\Ollama\\server.log` if it still falls back to CPU. Do not set `--num-gpu` to force layers until `ollama ps` shows that Ollama detects the GPU; that option cannot fix a missing GPU backend.
+
 ### Model input and output governance
 
 Plumber validates the full row against the 58-field contract. The example contract separately declares a 45-field `prompt_fields` allow-list; only those fields are sent to Ollama. Demographic attributes, prior-claim count and post-decision outcome fields are excluded. The example's contract and behavior YAML are copied to a temporary project workspace for execution; the installed package contracts are not modified.
