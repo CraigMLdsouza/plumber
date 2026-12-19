@@ -166,3 +166,37 @@ This is human-review triage only. It must not approve, reject, determine coverag
 Customise `behaviors/health_claim_review.v1.yaml` for the model instructions, output schema, consistency, evidence policy and model options. Change `contracts/health_insurance_claims.v1.yaml`'s `prompt_fields` only after reviewing the data permitted to leave the application. Keep the domain-specific rules in the example behavior, not in Plumber's generic runtime.
 
 See the root [README](../../README.md#behavioral-output-governance) for generic behavioral output policy configuration.
+
+
+### Reasoning-capable Ollama models
+
+Some Ollama models return reasoning separately in `message.thinking`; others
+place `<think>...</think>` blocks inside `message.content`. Plumber removes
+inline thinking blocks and validates only the remaining final content. Thinking
+text is never treated as a candidate JSON answer.
+
+For Ollama calls, the successful behavior trace records provider completion
+metadata when available: `done_reason`, `eval_count`, `eval_duration`,
+`prompt_eval_count`, `prompt_eval_duration`, `total_duration`,
+`load_duration`, and whether a thinking trace was present. An empty final
+content with `done_reason=length` is reported as generation-budget exhaustion;
+an empty final content after `done_reason=stop` is reported separately.
+
+Raw reasoning text is not persisted by default. To retain it in the behavior
+trace (and therefore the example JSONL), explicitly set
+`model.capture_thinking: true` in the behavior YAML. Reasoning traces can
+repeat sensitive prompt content, so enable this only when local data-handling
+and retention rules permit it. A configured `model.think` value is passed
+through to Ollama, but it is not treated as a guarantee that a reasoning model
+will suppress its thinking output.
+
+For a DeepSeek R1 single-record budget test, use enough context for the prompt,
+reasoning and final JSON together. For example:
+
+```powershell
+python examples/health_insurance_claims/ollama_claims_agent.py dataset.csv --model deepseek-r1:8b --limit 1 --num-ctx 8192 --num-predict 4096 --temperature 0.6 --output deepseek-r1-budget-test.jsonl --report deepseek-r1-budget-test-report.json
+```
+
+Use the resulting `eval_count` and `done_reason` measurements to tune the
+production token budget; do not assume a particular model's reasoning trace can
+be disabled with a request flag.
