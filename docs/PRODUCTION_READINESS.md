@@ -2,10 +2,12 @@
 
 Last reviewed: 2026-12-19  
 Repository: `CraigMLdsouza/plumber`  
-Main commit reviewed: `3e15faa0973d231abe9750638afd5fd7ba4e7c07`  
+Main commit reviewed: `7b15db25bf516b51005a46dc948d21882d86e81c` (latest `main` before this documentation update)  
 Release candidate: `v0.2.2` (version tag and publishing still pending)
 
 This document distinguishes capabilities present in the repository from capabilities that still require integration or operational validation. It is not a claim that every deployment topology has been production-certified.
+
+The latest `main` commit reviewed here (`7b15db2`) passed push-triggered CI run `50393287327` (run #164). All six jobs passed: Rust Core, the Docker image smoke test, and Python 3.10, 3.11, 3.12 and 3.13. The Docker job validated deployment manifests, linted/rendered Helm, built the production image and completed the hardened-container upstream round trip. Python 3.12 also built and validated the distributions. The release-publishing workflow was skipped because this was not a release-tag event.
 
 ## Current verification
 
@@ -35,7 +37,7 @@ Status: implemented and CI-verified; validate in each target account/cluster bef
 - Upstream response bodies are forwarded incrementally, including SSE/chunked streaming responses, while enforcing the configured response-size ceiling; the CI Docker test verifies time-to-first-event before the upstream stream completes.
 - Copyable integration recipes are published for Python OpenAI/Anthropic SDKs, Node.js OpenAI, generic HTTP clients, and HTTP-based MCP endpoint routing. Streaming support is merged and verified in PR #21; lifecycle metrics and upstream cancellation on downstream disconnect are verified in PR #22.
 - Multi-architecture GHCR image workflow targets Linux amd64 and arm64.
-- Python Core launcher and release matrix cover Linux x86_64/aarch64, macOS Intel/Apple Silicon, and Windows x86_64.
+- The prepared v0.2.2 Core release matrix targets Linux x86_64/aarch64, macOS Intel/Apple Silicon, and Windows x86_64. Only Linux x86_64/aarch64, macOS Intel, and Windows x86_64 assets are present in the published v0.2.1 release; Apple Silicon becomes downloadable only after v0.2.2 is published.
 
 Operational validation still required: build/push a versioned image, deploy it into representative AWS/GCP/Azure or Kubernetes environments, exercise ingress/TLS and secret injection, and run load/failure tests using each provider's actual networking and Redis service.
 

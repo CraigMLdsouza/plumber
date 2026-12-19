@@ -2,7 +2,7 @@
 
 All notable changes to Plumber are recorded here.
 
-## 0.2.2 — 2026-12-19
+## 0.2.2 — release candidate (2026-12-19; not yet published)
 
 ### Added
 - Fixed, operator-configured multi-upstream routing in Plumber Core. Route by path prefix to different model providers, MCP HTTP services, or internal APIs from one Core deployment.
@@ -30,12 +30,14 @@ All notable changes to Plumber are recorded here.
 - The offline policy publisher does not replace a hosted Cloud signing service, KMS/HSM integration, automated key distribution, or a transparency log.
 - Production acceptance still requires deployment and load/failure testing in the target customer's cloud account, networking, IAM, secrets, and Redis/Valkey environment.
 
-### Upgrade
+### Upgrade (after publication)
+
+Once the `v0.2.2` release workflow has completed successfully, upgrade the Python package with:
 ```bash
 python -m pip install --upgrade vaiibu-plumber
 ```
 
-Container image:
+The matching container image is available only after publication:
 ```bash
 docker pull ghcr.io/craigmldsouza/plumber-core:0.2.2
 ```
