@@ -167,12 +167,12 @@ fn validate_at(
 
     if let Some(c) = obj.get("const") {
         if instance != c {
-            errors.push(format!("{path}: must equal {c}"));
+            errors.push(format!("{path}: does not equal the configured constant"));
         }
     }
     if let Some(values) = obj.get("enum").and_then(Value::as_array) {
         if !values.iter().any(|v| v == instance) {
-            errors.push(format!("{path}: {instance} is not one of {values:?}"));
+            errors.push(format!("{path}: does not match an allowed enum value"));
         }
     }
 
@@ -180,14 +180,14 @@ fn validate_at(
         if let Some(mn) = obj.get("minimum").and_then(Value::as_f64) {
             if let Some(v) = as_f64(n) {
                 if v < mn {
-                    errors.push(format!("{path}: {v} < minimum {mn}"));
+                    errors.push(format!("{path}: value is below minimum {mn}"));
                 }
             }
         }
         if let Some(mx) = obj.get("maximum").and_then(Value::as_f64) {
             if let Some(v) = as_f64(n) {
                 if v > mx {
-                    errors.push(format!("{path}: {v} > maximum {mx}"));
+                    errors.push(format!("{path}: value is above maximum {mx}"));
                 }
             }
         }
@@ -447,4 +447,29 @@ mod tests {
         assert!(validate(&schema, &json!(3.5)).is_err());
         assert!(validate(&schema, &json!("3")).is_err());
     }
+    #[test]
+    fn validation_errors_do_not_echo_rejected_values() {
+        let sentinel = "sensitive-customer-value-7391";
+
+        let enum_error = validate(
+            &json!({"type": "string", "enum": ["known-value"]}),
+            &json!(sentinel),
+        ).unwrap_err().join(" ");
+        assert!(!enum_error.contains(sentinel));
+
+        let const_error = validate(
+            &json!({"const": "configured-secret-value"}),
+            &json!(sentinel),
+        ).unwrap_err().join(" ");
+        assert!(!const_error.contains(sentinel));
+        assert!(!const_error.contains("configured-secret-value"));
+
+        let numeric_error = validate(
+            &json!({"type": "number", "maximum": 10}),
+            &json!(987654321.25),
+        ).unwrap_err().join(" ");
+        assert!(!numeric_error.contains("987654321.25"));
+        assert!(numeric_error.contains("maximum 10"));
+    }
+
 }
