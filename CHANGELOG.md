@@ -2,6 +2,22 @@
 
 All notable changes to Plumber are recorded here.
 
+## Unreleased
+
+### Added
+- Behavior-specific `instructions` for system-prompt composition without embedding domain prompts in the Plumber runtime.
+- Declarative `output.consistency.array_boolean` policies for cross-field logical invariants.
+- Declarative `output.evidence.array_fields` policies that require output findings to reference input fields allowed by `input.prompt_fields` and present in the current record.
+- A corrective retry for model responses that fail parsing, output schema validation, or configured output policies; retried output is revalidated through the same pipeline.
+- Configurable Ollama `model.options` (`num_ctx`, `num_predict`, `num_gpu`, `top_p`, `top_k`, `repeat_penalty`, `seed`) and `model.keep_alive`.
+- A local Ollama health-claims human-review example with model-aware resumability, a prompt-safe input allow-list, output/evidence governance, GPU diagnostics, and benchmark reporting.
+- Unit tests for output consistency, evidence references, prompt composition, behavior linting, and corrective retry.
+
+### Notes
+- Evidence references verify field provenance pointers only; they do not prove that a model's interpretation is correct.
+- The claims example is human-review triage only and is not a claim adjudication, coverage, medical, legal, settlement, or fraud decision.
+- This work has not yet been assigned a release version. Run the CI matrix and review the pull request before preparing a package release.
+
 ## 0.2.2 — release candidate (2026-12-19; not yet published)
 
 ### Added
