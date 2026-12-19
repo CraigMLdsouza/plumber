@@ -10,6 +10,7 @@ All notable changes to Plumber are recorded here.
 - Declarative `output.evidence.array_fields` policies that require output findings to reference input fields allowed by `input.prompt_fields` and present in the current record.
 - A corrective retry for model responses that fail parsing, output schema validation, or configured output policies; retried output is revalidated through the same pipeline.
 - Configurable Ollama `model.options` (`num_ctx`, `num_predict`, `num_gpu`, `top_p`, `top_k`, `repeat_penalty`, `seed`) and `model.keep_alive`.
+- Native Ollama `/api/chat` provider calls with distinct system/user message roles and JSON mode; the Ollama provider no longer depends on LangChain.
 - A local Ollama health-claims human-review example with model-aware resumability, a prompt-safe input allow-list, output/evidence governance, GPU diagnostics, and benchmark reporting.
 - Unit tests for output consistency, evidence references, prompt composition, behavior linting, and corrective retry.
 
