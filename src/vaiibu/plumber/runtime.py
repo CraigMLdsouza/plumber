@@ -944,12 +944,12 @@ def _validate_output_policy_config(output_config: dict, input_config: dict) -> N
                 f"output.evidence.conditional_references[{index}] references an input field "
                 "outside input.prompt_fields"
             )
-        if "equals" not in rule:
+        if "equals" not in rule or isinstance(rule.get("equals"), (dict, list)):
             raise BehaviorDefinitionError(
-                f"output.evidence.conditional_references[{index}] must define equals"
+                f"output.evidence.conditional_references[{index}] must define a scalar equals value"
             )
         effect = rule.get("effect")
-        if effect not in {"require", "forbid"}:
+        if not isinstance(effect, str) or effect not in {"require", "forbid"}:
             raise BehaviorDefinitionError(
                 f"output.evidence.conditional_references[{index}].effect must be require or forbid"
             )
@@ -1750,7 +1750,7 @@ def call_ollama(model_cfg: dict, system_prompt: str, user_prompt: str) -> str:
         is_loopback = host == "localhost" or ipaddress.ip_address(host).is_loopback
     except ValueError:
         is_loopback = host == "localhost"
-    if not is_loopback and not model_cfg.get("allow_remote", False):
+    if not is_loopback and model_cfg.get("allow_remote") is not True:
         raise BehaviorDefinitionError(
             "Remote Ollama endpoints are disabled by default because prompt fields may contain "
             "sensitive data. Set model.allow_remote: true only after reviewing the destination."
