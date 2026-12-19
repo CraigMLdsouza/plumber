@@ -116,7 +116,7 @@ The last rule is illustrative only: it is valid when `minimum_order_quantity` is
 | `values` | Allowed values for an `enum` |
 | `items` | Array item type |
 | `optional` | Allows the field to be absent |
-| `missing_values` | Exact source markers treated as missing, including values such as `""`, `"N/A"`, or `null` |
+| `missing_values` | Exact source markers treated as missing, including values such as `""`, `"N/A"`, or `null`; requires `optional: true` |
 | `coerce` | Opt-in conversion for supported scalar input types. Use only when the source format is known and conversion is safe for the domain. |
 | `minimum` / `maximum` | Inclusive numeric bounds |
 | `aliases` | Alternate incoming field names mapped to one canonical field |
