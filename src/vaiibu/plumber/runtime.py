@@ -370,7 +370,7 @@ def _validate_model_config(model_cfg: dict) -> None:
         raise BehaviorDefinitionError("model.options is currently supported only for provider: ollama")
     if not isinstance(options, dict):
         raise BehaviorDefinitionError("model.options must be a mapping")
-    allowed_options = {"num_ctx", "num_predict", "top_p", "top_k", "repeat_penalty", "seed"}
+    allowed_options = {"num_ctx", "num_predict", "num_gpu", "top_p", "top_k", "repeat_penalty", "seed"}
     unknown_options = set(options) - allowed_options
     if unknown_options:
         raise BehaviorDefinitionError(
@@ -381,6 +381,10 @@ def _validate_model_config(model_cfg: dict) -> None:
             isinstance(options[key], bool) or not isinstance(options[key], int) or options[key] <= 0
         ):
             raise BehaviorDefinitionError(f"model.options.{key} must be a positive integer")
+    if "num_gpu" in options and (
+        isinstance(options["num_gpu"], bool) or not isinstance(options["num_gpu"], int) or options["num_gpu"] < 0
+    ):
+        raise BehaviorDefinitionError("model.options.num_gpu must be a non-negative integer")
     for key in ("top_p", "repeat_penalty"):
         if key in options and not _finite_number(options[key]):
             raise BehaviorDefinitionError(f"model.options.{key} must be a finite number")
