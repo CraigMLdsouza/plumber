@@ -114,7 +114,7 @@ def test_behavior_specific_instructions_and_policy_are_in_system_prompt():
     )
     assert "Only make evidence-backed observations." in prompt
     assert "review_flags" in prompt
-    assert "[field_name]" in prompt
+    assert "[claim_amount_inr]" in prompt
 
 
 def test_invalid_output_policy_references_unknown_output_field():
