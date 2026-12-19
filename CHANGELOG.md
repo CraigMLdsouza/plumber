@@ -11,6 +11,8 @@ All notable changes to Plumber are recorded here.
 - A corrective retry for model responses that fail parsing, output schema validation, or configured output policies; retried output is revalidated through the same pipeline.
 - Configurable Ollama `model.options` (`num_ctx`, `num_predict`, `num_gpu`, `top_p`, `top_k`, `repeat_penalty`, `seed`) and `model.keep_alive`.
 - Native Ollama `/api/chat` provider calls with distinct system/user message roles and JSON mode; the Ollama provider no longer depends on LangChain.
+- Reasoning-aware Ollama response handling that separates `message.thinking` and inline `<think>` blocks from final content, captures completion/token timing metadata, and distinguishes generation-budget exhaustion from empty final output.
+- Optional `model.capture_thinking` for explicitly retaining raw reasoning traces; raw traces are omitted by default to reduce sensitive-data retention.
 - A local Ollama health-claims human-review example with model-aware resumability, a prompt-safe input allow-list, output/evidence governance, GPU diagnostics, and benchmark reporting.
 - Unit tests for output consistency, evidence references, prompt composition, behavior linting, and corrective retry.
 
