@@ -15,6 +15,7 @@ from vaiibu.plumber.runtime import (
     ValidationRuleError,
     _validate_output_policy_config,
     build_system_prompt,
+    call_ollama,
     lint_behavior,
     run_behavior,
     validate_output_policies,
@@ -228,3 +229,33 @@ def test_linter_accepts_valid_output_governance_behavior():
             lint_behavior("output_policy_lint")
         finally:
             os.chdir(previous_cwd)
+
+
+def test_ollama_provider_sends_a_real_system_message_and_configured_options():
+    from unittest.mock import MagicMock
+
+    response = MagicMock()
+    response.__enter__.return_value.read.return_value = (
+        b'{"message":{"role":"assistant","content":"{\\"ok\\": true}"}}'
+    )
+    model_cfg = {
+        "name": "test-model",
+        "base_url": "http://127.0.0.1:11434",
+        "temperature": 0.0,
+        "keep_alive": "10m",
+        "options": {"num_ctx": 4096, "num_gpu": 99, "num_predict": 128},
+    }
+    with patch("vaiibu.plumber.runtime.urllib.request.urlopen", return_value=response) as mocked:
+        output = call_ollama(model_cfg, "SYSTEM INSTRUCTIONS", "USER PAYLOAD")
+
+    request = mocked.call_args.args[0]
+    payload = json.loads(request.data.decode("utf-8"))
+    assert output == '{"ok": true}'
+    assert payload["messages"] == [
+        {"role": "system", "content": "SYSTEM INSTRUCTIONS"},
+        {"role": "user", "content": "USER PAYLOAD"},
+    ]
+    assert payload["options"]["num_gpu"] == 99
+    assert payload["options"]["num_ctx"] == 4096
+    assert payload["keep_alive"] == "10m"
+    assert payload["format"] == "json"
