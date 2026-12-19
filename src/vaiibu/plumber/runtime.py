@@ -399,6 +399,13 @@ def _validate_model_config(model_cfg: dict) -> None:
         or (isinstance(keep_alive, int) and not isinstance(keep_alive, bool) and keep_alive >= -1)
     ):
         raise BehaviorDefinitionError("model.keep_alive must be a non-empty duration string or integer >= -1")
+    if "think" in model_cfg and not (
+        isinstance(model_cfg["think"], bool)
+        or (isinstance(model_cfg["think"], str) and model_cfg["think"].strip())
+    ):
+        raise BehaviorDefinitionError("model.think must be a boolean or a non-empty string")
+    if "capture_thinking" in model_cfg and not isinstance(model_cfg["capture_thinking"], bool):
+        raise BehaviorDefinitionError("model.capture_thinking must be a boolean")
 
 
 def _validate_schema_definition(schema: dict, label: str) -> None:
@@ -1597,8 +1604,30 @@ def call_model(model_cfg: dict, system_prompt: str, user_prompt: str) -> str:
             "Supported providers: gemini, ollama"
         )
 
+def _split_ollama_thinking(content: str) -> tuple[str, str]:
+    """Remove inline think blocks and return (final_content, extracted_thinking)."""
+    remaining = content if isinstance(content, str) else ""
+    thinking_parts: list[str] = []
+    while True:
+        start = remaining.find("<think>")
+        if start < 0:
+            break
+        end = remaining.find("</think>", start + len("<think>"))
+        if end < 0:
+            thinking_parts.append(remaining[start + len("<think>"):].strip())
+            remaining = remaining[:start]
+            break
+        thinking_parts.append(remaining[start + len("<think>"):end].strip())
+        remaining = remaining[:start] + remaining[end + len("</think>"):]
+    return remaining.strip(), "\n\n".join(part for part in thinking_parts if part)
+
+
 def call_ollama(model_cfg: dict, system_prompt: str, user_prompt: str) -> str:
-    """Call Ollama's native chat API with distinct system and user messages.
+    """Call Ollama's native chat API and return final content only.
+
+    Reasoning is captured separately from the final answer. The think setting is
+    passed through when configured, but is treated as a provider hint: some
+    reasoning models may continue to emit thinking regardless of this setting.
 
     Ollama owns model placement and GPU offload. The optional model.options.num_gpu
     setting may override the number of GPU layers; by default Ollama auto-selects.
@@ -1637,6 +1666,10 @@ def call_ollama(model_cfg: dict, system_prompt: str, user_prompt: str) -> str:
         "keep_alive": model_cfg.get("keep_alive", "30m"),
         "options": options,
     }
+    if "think" in model_cfg:
+        # Pass through the provider setting, but do not assume it suppresses
+        # reasoning for models whose architecture always emits a thinking trace.
+        payload["think"] = model_cfg["think"]
     request = urllib.request.Request(
         base_url + "/api/chat",
         data=json.dumps(payload).encode("utf-8"),
@@ -1650,10 +1683,63 @@ def call_ollama(model_cfg: dict, system_prompt: str, user_prompt: str) -> str:
         with urllib.request.urlopen(request, timeout=600) as response:
             result = json.loads(response.read().decode("utf-8"))
         message = result.get("message") or {}
-        content = message.get("content")
-        if not isinstance(content, str) or not content.strip():
-            raise ModelExecutionError("Ollama returned an empty chat message.")
-        response_text = extract_first_json_object(content.strip())
+        raw_content = message.get("content")
+        content, inline_thinking = _split_ollama_thinking(
+            raw_content if isinstance(raw_content, str) else ""
+        )
+        separate_thinking = message.get("thinking")
+        thinking_parts = []
+        if isinstance(separate_thinking, str) and separate_thinking.strip():
+            thinking_parts.append(separate_thinking.strip())
+        if inline_thinking:
+            thinking_parts.append(inline_thinking)
+        thinking = "\n\n".join(thinking_parts)
+
+        response_metadata = {
+            "done_reason": result.get("done_reason"),
+            "eval_count": result.get("eval_count"),
+            "eval_duration": result.get("eval_duration"),
+            "prompt_eval_count": result.get("prompt_eval_count"),
+            "prompt_eval_duration": result.get("prompt_eval_duration"),
+            "total_duration": result.get("total_duration"),
+            "load_duration": result.get("load_duration"),
+            "thinking_present": bool(thinking),
+            "thinking_chars": len(thinking),
+            "thinking_source": (
+                "separate_and_inline" if separate_thinking and inline_thinking
+                else "separate" if separate_thinking
+                else "inline" if inline_thinking
+                else "none"
+            ),
+            "content_chars": len(content),
+        }
+        if model_cfg.get("capture_thinking", False) and thinking:
+            response_metadata["thinking"] = thinking
+        # Per-call metadata is attached to this invocation's config and copied
+        # into the successful execution trace by run_behavior().
+        model_cfg["_ollama_response_metadata"] = response_metadata
+
+        if not content:
+            done_reason = response_metadata["done_reason"]
+            eval_count = response_metadata["eval_count"]
+            prompt_eval_count = response_metadata["prompt_eval_count"]
+            if done_reason == "length":
+                raise ModelExecutionError(
+                    "Ollama generation budget exhausted before producing final content "
+                    f"(done_reason=length, eval_count={eval_count}, "
+                    f"prompt_eval_count={prompt_eval_count}, "
+                    f"thinking_present={response_metadata['thinking_present']}). "
+                    "Increase model.options.num_predict and ensure model.options.num_ctx "
+                    "can accommodate the prompt, reasoning, and final answer."
+                )
+            raise ModelExecutionError(
+                "Ollama returned an empty final answer "
+                f"(done_reason={done_reason!r}, eval_count={eval_count}, "
+                f"prompt_eval_count={prompt_eval_count}, "
+                f"thinking_present={response_metadata['thinking_present']}). "
+                "Reasoning text is retained separately and is never parsed as output."
+            )
+        response_text = extract_first_json_object(content)
     except urllib.error.HTTPError as exc:
         detail = exc.read(2000).decode("utf-8", "replace")
         raise ModelExecutionError(
@@ -2846,6 +2932,9 @@ def run_behavior(name: str, input_data: dict) -> tuple[dict, dict]:
         "decision_mode": "llm",
         "input_handling": input_handling,
     }
+    ollama_metadata = model_cfg.get("_ollama_response_metadata")
+    if model_cfg.get("provider", "gemini").lower() == "ollama" and isinstance(ollama_metadata, dict):
+        trace["provider_response"] = dict(ollama_metadata)
     return data, _attach_contract_trace(trace, behavior)
 
 def diff_behaviors(name_a: str, name_b: str):
