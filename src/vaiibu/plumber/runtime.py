@@ -2363,6 +2363,7 @@ def lint_behavior(name: str) -> None:
             )
             checked = apply_normalization(checked, normalization, output_schema)
             apply_validation_rules(checked, rules, output_schema)
+            validate_output_policies(checked, behavior.get("output", {}))
         except (
             BehaviorDefinitionError,
             OutputContractError,
