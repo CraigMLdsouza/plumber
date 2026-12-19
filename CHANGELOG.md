@@ -26,6 +26,7 @@ All notable changes to Plumber are recorded here.
 - Windows Python 3.10–3.13 CI coverage alongside the existing Linux matrix.
 - Regression and integration tests for the privacy, transport, evidence, resume, trace, configuration, and CSV preflight cases above.
 - Comprehensive developer references for reusable contract authoring, Core policy design, HTTP/MCP integrations, Core endpoints and response contracts, environment configuration, signed tenant assertions, and audit JSONL.
+- A dedicated Python behavior guide covering Gemini/Ollama configuration, output validation, defaults, normalization, deterministic paths, and corrective retry.
 - A product-focused README and documentation index that separate the Python SDK, Core proxy, deployment workflow, and operational boundaries.
 - Core schema validation diagnostics that avoid echoing rejected values or unexpected JSON property names into policy responses and audit reasons.
 - UTF-8-safe standalone test harness output for Windows consoles.
