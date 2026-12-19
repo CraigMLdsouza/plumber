@@ -22,6 +22,15 @@ import textwrap
 from pathlib import Path
 from unittest.mock import patch
 
+# Keep the standalone test runner usable on Windows consoles whose default
+# code page cannot encode the Unicode section dividers below.
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except (OSError, ValueError):
+            pass
+
 # ── Make sure app.py is importable from the same directory ───────────────────
 sys.path.insert(0, str(Path(__file__).parent))
 
