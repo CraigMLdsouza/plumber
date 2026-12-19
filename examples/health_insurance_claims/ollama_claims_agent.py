@@ -131,7 +131,7 @@ def runtime_diagnostics() -> dict[str, str]:
         "ollama_ps": ["ollama", "ps"],
         "nvidia_smi": [
             "nvidia-smi",
-            "--query-gpu=name,memory.total,memory.used,utilization.gpu",
+            "--query-gpu=name,driver_version,memory.total,memory.used,utilization.gpu",
             "--format=csv,noheader,nounits",
         ],
     }
@@ -149,6 +149,18 @@ def runtime_diagnostics() -> dict[str, str]:
     print(diagnostics["ollama_ps"])
     print("[gpu] NVIDIA device telemetry:")
     print(diagnostics["nvidia_smi"])
+    diagnostics["cuda_visible_devices"] = os.environ.get("CUDA_VISIBLE_DEVICES", "unset")
+    if "100% CPU" in diagnostics["ollama_ps"].upper():
+        diagnostics["gpu_warning"] = (
+            "Ollama loaded the model entirely in system RAM. Check the NVIDIA driver "
+            "(Windows requirement: 551.61 or newer), make sure CUDA_VISIBLE_DEVICES "
+            "does not hide the GPU, fully quit/restart Ollama after driver changes, "
+            "and inspect %LOCALAPPDATA%\\Ollama\\server.log."
+        )
+        print("[gpu] WARNING: Ollama is using CPU only; this run is not GPU-accelerated.")
+        print("[gpu] Check driver version, CUDA_VISIBLE_DEVICES, restart Ollama, then inspect its server log.")
+    elif "PROCESSOR" not in diagnostics["ollama_ps"].upper() and "NAME" not in diagnostics["ollama_ps"].upper():
+        diagnostics["gpu_warning"] = "No model is currently shown by ollama ps; placement will be visible after the first inference."
     print("[gpu] GPU offload is managed by Ollama; this report verifies placement, not a forced mode.")
     return diagnostics
 
