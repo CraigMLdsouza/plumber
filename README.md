@@ -15,7 +15,6 @@ The design principle is simple: treat model output and tool invocations as untru
 
 ## Start here
 
-<|OPENAI|b1e8669e4f114c8f9a43ab82cb6f2c8|CODE|>
 ```bash
 python -m pip install vaiibu-plumber
 plumber --help
@@ -57,7 +56,6 @@ The latest published release and the current unreleased work are distinguished i
 
 ## Product model
 
-<|OPENAI|b1e8669e4f114c8f9a43ab82cb6f2c8|CODE|>
 ```text
 Application / Agent
        |
