@@ -18,6 +18,7 @@ import csv
 import hashlib
 import json
 import os
+import sys
 import shutil
 import subprocess
 import tempfile
@@ -27,7 +28,7 @@ import urllib.parse
 import urllib.request
 import time
 from collections import Counter
-from contextlib import redirect_stdout
+from contextlib import contextmanager, redirect_stdout
 from io import StringIO
 from pathlib import Path
 from typing import Any
@@ -54,6 +55,17 @@ DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434"
 
 class AgentError(RuntimeError):
     """A local runner setup or orchestration error."""
+
+
+@contextmanager
+def working_directory(path: Path):
+    """Temporarily change directory and restore it before surrounding cleanup runs."""
+    original = Path.cwd()
+    os.chdir(path)
+    try:
+        yield
+    finally:
+        os.chdir(original)
 
 
 def request_json(url: str, method: str = "GET", payload: dict | None = None,
@@ -312,104 +324,104 @@ def main() -> int:
                 workspace, args.model, args.ollama_url, args.num_ctx,
                 args.num_predict, args.keep_alive, args.temperature, args.num_gpu,
             )
-            os.chdir(workspace)
-            with redirect_stdout(StringIO()):
-                lint_behavior(BEHAVIOR)
+            with working_directory(workspace):
+                with redirect_stdout(StringIO()):
+                    lint_behavior(BEHAVIOR)
 
-            ensure_output_compatible(output_path, args.model, behavior_fingerprint)
-            completed_rows = {} if args.no_resume else load_done(
-                output_path, args.model, behavior_fingerprint
-            )
-            print(f"[plumber] v{__version__} | behavior {BEHAVIOR} | contract {CONTRACT}")
-            print(f"[ollama] {args.model} at {args.ollama_url}")
-            contract_data = yaml.safe_load(
-                (EXAMPLE_DIR / "contracts" / f"{CONTRACT}.yaml").read_text(encoding="utf-8")
-            )
-            input_definition = contract_data.get("input", {})
-            prompt_allowlist = input_definition.get("prompt_fields", [])
-            all_input_fields = set(input_definition.get("schema", {}))
-            excluded_prompt_fields = sorted(all_input_fields - set(prompt_allowlist))
-            print(
-                f"[privacy] {len(prompt_allowlist)} prompt fields allowed; "
-                f"{len(excluded_prompt_fields)} input fields excluded."
-            )
-            print("[agent] Plumber validates the complete record; only contract.prompt_fields reach Ollama.")
-            print("[agent] Retry covers JSON, schema, consistency, and evidence-policy failures.")
-            print("[agent] Ctrl+C is safe; completed rows are resumed only for this model and behavior.")
-            attempts = 0
+                ensure_output_compatible(output_path, args.model, behavior_fingerprint)
+                completed_rows = {} if args.no_resume else load_done(
+                    output_path, args.model, behavior_fingerprint
+                )
+                print(f"[plumber] v{__version__} | behavior {BEHAVIOR} | contract {CONTRACT}")
+                print(f"[ollama] {args.model} at {args.ollama_url}")
+                contract_data = yaml.safe_load(
+                    (EXAMPLE_DIR / "contracts" / f"{CONTRACT}.yaml").read_text(encoding="utf-8")
+                )
+                input_definition = contract_data.get("input", {})
+                prompt_allowlist = input_definition.get("prompt_fields", [])
+                all_input_fields = set(input_definition.get("schema", {}))
+                excluded_prompt_fields = sorted(all_input_fields - set(prompt_allowlist))
+                print(
+                    f"[privacy] {len(prompt_allowlist)} prompt fields allowed; "
+                    f"{len(excluded_prompt_fields)} input fields excluded."
+                )
+                print("[agent] Plumber validates the complete record; only contract.prompt_fields reach Ollama.")
+                print("[agent] Retry covers JSON, schema, consistency, and evidence-policy failures.")
+                print("[agent] Ctrl+C is safe; completed rows are resumed only for this model and behavior.")
+                attempts = 0
 
-            with source_csv.open("r", encoding="utf-8-sig", newline="") as stream:
-                reader = csv.DictReader(stream)
-                if not reader.fieldnames:
-                    raise AgentError("CSV has no header.")
-                for row_number, row in enumerate(reader, start=2):
-                    if args.limit and attempts >= args.limit:
-                        break
-                    counts["rows_seen"] += 1
-                    row_fingerprint = fingerprint(row)
-                    if completed_rows.get(row_number) == row_fingerprint:
-                        counts["skipped"] += 1
-                        continue
-                    attempts += 1
-                    try:
-                        with redirect_stdout(StringIO()):
-                            result, trace = run_behavior(BEHAVIOR, row)
-                        counts["contract_valid"] += 1
-                        counts["reviewed"] += 1
-                        priorities[result["review_priority"]] += 1
-                        if isinstance(trace.get("latency_ms"), (int, float)):
-                            latencies_ms.append(float(trace["latency_ms"]))
-                        append_jsonl(output_path, {
-                            "row_number": row_number,
-                            "input_sha256": row_fingerprint,
-                            "behavior_fingerprint": behavior_fingerprint,
-                            "status": "completed",
-                            "agent": "plumber+ollama",
-                            "model": args.model,
-                            "behavior": BEHAVIOR,
-                            "contract": CONTRACT,
-                            "result": result,
-                            "trace": trace,
-                        })
-                    except InputContractError as exc:
-                        counts["contract_rejected"] += 1
-                        append_jsonl(output_path, {
-                            "row_number": row_number,
-                            "input_sha256": row_fingerprint,
-                            "behavior_fingerprint": behavior_fingerprint,
-                            "status": "contract_rejected",
-                            "error": str(exc),
-                        })
-                    except (ModelExecutionError, OutputContractError, ValidationRuleError) as exc:
-                        counts["contract_valid"] += 1
-                        counts["model_failed"] += 1
-                        append_jsonl(output_path, {
-                            "row_number": row_number,
-                            "input_sha256": row_fingerprint,
-                            "behavior_fingerprint": behavior_fingerprint,
-                            "status": "failed",
-                            "model": args.model,
-                            "behavior": BEHAVIOR,
-                            "error_type": type(exc).__name__,
-                            "error": str(exc),
-                        })
-                        if len(errors) < 100:
-                            errors.append({"row_number": row_number, "type": type(exc).__name__, "error": str(exc)})
-                        print(f"[agent] Row {row_number} failed after Plumber validation: {exc}", file=sys.stderr)
+                with source_csv.open("r", encoding="utf-8-sig", newline="") as stream:
+                    reader = csv.DictReader(stream)
+                    if not reader.fieldnames:
+                        raise AgentError("CSV has no header.")
+                    for row_number, row in enumerate(reader, start=2):
+                        if args.limit and attempts >= args.limit:
+                            break
+                        counts["rows_seen"] += 1
+                        row_fingerprint = fingerprint(row)
+                        if completed_rows.get(row_number) == row_fingerprint:
+                            counts["skipped"] += 1
+                            continue
+                        attempts += 1
+                        try:
+                            with redirect_stdout(StringIO()):
+                                result, trace = run_behavior(BEHAVIOR, row)
+                            counts["contract_valid"] += 1
+                            counts["reviewed"] += 1
+                            priorities[result["review_priority"]] += 1
+                            if isinstance(trace.get("latency_ms"), (int, float)):
+                                latencies_ms.append(float(trace["latency_ms"]))
+                            append_jsonl(output_path, {
+                                "row_number": row_number,
+                                "input_sha256": row_fingerprint,
+                                "behavior_fingerprint": behavior_fingerprint,
+                                "status": "completed",
+                                "agent": "plumber+ollama",
+                                "model": args.model,
+                                "behavior": BEHAVIOR,
+                                "contract": CONTRACT,
+                                "result": result,
+                                "trace": trace,
+                            })
+                        except InputContractError as exc:
+                            counts["contract_rejected"] += 1
+                            append_jsonl(output_path, {
+                                "row_number": row_number,
+                                "input_sha256": row_fingerprint,
+                                "behavior_fingerprint": behavior_fingerprint,
+                                "status": "contract_rejected",
+                                "error": str(exc),
+                            })
+                        except (ModelExecutionError, OutputContractError, ValidationRuleError) as exc:
+                            counts["contract_valid"] += 1
+                            counts["model_failed"] += 1
+                            append_jsonl(output_path, {
+                                "row_number": row_number,
+                                "input_sha256": row_fingerprint,
+                                "behavior_fingerprint": behavior_fingerprint,
+                                "status": "failed",
+                                "model": args.model,
+                                "behavior": BEHAVIOR,
+                                "error_type": type(exc).__name__,
+                                "error": str(exc),
+                            })
+                            if len(errors) < 100:
+                                errors.append({"row_number": row_number, "type": type(exc).__name__, "error": str(exc)})
+                            print(f"[agent] Row {row_number} failed after Plumber validation: {exc}", file=sys.stderr)
 
-                    if counts["reviewed"] and counts["reviewed"] % 5 == 0:
-                        elapsed = time.perf_counter() - started
-                        rate = counts["reviewed"] / elapsed if elapsed else 0.0
-                        print(
-                            f"[progress] reviewed={counts['reviewed']} "
-                            f"skipped={counts['skipped']} "
-                            f"contract_rejected={counts['contract_rejected']} "
-                            f"failed={counts['model_failed']} rate={rate:.3f}/sec"
-                        )
-                    if args.pause:
-                        time.sleep(args.pause)
+                        if counts["reviewed"] and counts["reviewed"] % 5 == 0:
+                            elapsed = time.perf_counter() - started
+                            rate = counts["reviewed"] / elapsed if elapsed else 0.0
+                            print(
+                                f"[progress] reviewed={counts['reviewed']} "
+                                f"skipped={counts['skipped']} "
+                                f"contract_rejected={counts['contract_rejected']} "
+                                f"failed={counts['model_failed']} rate={rate:.3f}/sec"
+                            )
+                        if args.pause:
+                            time.sleep(args.pause)
 
-            ending_diagnostics = runtime_diagnostics()
+                ending_diagnostics = runtime_diagnostics()
     finally:
         os.chdir(original_cwd)
 
