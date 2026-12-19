@@ -42,6 +42,7 @@ The latest published release and the current unreleased work are distinguished i
 |---|---|
 | [Documentation index](docs/README.md) | Product documentation map and developer paths |
 | [Contract authoring](docs/CONTRACTS.md) | Input schemas, aliases, coercion, cross-field rules, behaviors, output policies, and validation |
+| [Behavior authoring](docs/BEHAVIORS.md) | Provider configuration, output validation, normalization, defaults, deterministic paths, retries |
 | [Core policy authoring](docs/CORE_POLICY.md) | Rule selectors, JSON Schema subset, actions, fail-open/fail-closed behavior, rate limits, approvals |
 | [Integration guide](docs/INTEGRATIONS.md) | Python OpenAI/Anthropic, Node.js, HTTP clients, HTTP-based MCP, and Python behavior runtime |
 | [Core API reference](docs/CORE_API.md) | Health, metrics, admin approvals, error responses, signed tenant assertions, audit JSONL |
