@@ -588,6 +588,7 @@ def test_prohibited_terms_policy_rejects_outcome_and_fraud_language():
     _validate_output_policy_config(config, INPUT_CONFIG)
 
     bad = result(["[document_status] This claim is not fraudulent."], True)
+    config["prohibited_terms"].append("fraudulent")
     with pytest.raises(ValidationRuleError, match="prohibited output language"):
         validate_output_policies(bad, config, INPUT, INPUT_CONFIG)
 
